@@ -1254,7 +1254,7 @@ const IMAGE_EXTENSION_MIME_MAP: Record<string, string> = {
   heif: 'image/heif'
 };
 
-const MAX_PRODUCT_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_PRODUCT_IMAGE_BYTES = 25 * 1024 * 1024; // 25 MB
 
 function resolveImageContentType(file: File): string | null {
   if (file.type && file.type.toLowerCase().startsWith('image/')) {
@@ -1559,7 +1559,7 @@ export async function uploadProductImages(
     }
     if (file.size > MAX_PRODUCT_IMAGE_BYTES) {
       throw new Error(
-        `Image "${file.name}" (${(file.size / (1024 * 1024)).toFixed(2)} MB) exceeds the 10 MB upload limit.`
+        `Image "${file.name}" (${(file.size / (1024 * 1024)).toFixed(2)} MB) exceeds the 25 MB upload limit.`
       );
     }
     const contentType = resolveImageContentType(file);

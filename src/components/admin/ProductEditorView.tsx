@@ -425,9 +425,9 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
         setError(`File "${file.name}" is empty.`);
         return;
       }
-      if (file.size > 10 * 1024 * 1024) {
+      if (file.size > 25 * 1024 * 1024) {
         setError(
-          `Image "${file.name}" (${(file.size / (1024 * 1024)).toFixed(2)} MB) exceeds the 10 MB upload limit.`
+          `Image "${file.name}" (${(file.size / (1024 * 1024)).toFixed(2)} MB) exceeds the 25 MB upload limit.`
         );
         return;
       }
