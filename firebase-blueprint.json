@@ -17,7 +17,7 @@
         "collection": { "type": "string", "maxLength": 100 },
         "gender": { "type": "string", "enum": ["male", "female", "unisex"] },
         "typeLabel": { "type": "string", "maxLength": 100 },
-        "image": { "type": "string", "maxLength": 1000 },
+        "image": { "type": "string", "maxLength": 500000 },
         "images": { "type": "array", "maxLength": 10 },
         "additionalImages": { "type": "array", "maxLength": 10 },
         "sizes": { "type": "array", "maxLength": 10 },

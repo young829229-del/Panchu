@@ -3,6 +3,7 @@ import {
   doc,
   getDocs,
   getDoc,
+  getDocFromServer,
   setDoc,
   addDoc,
   updateDoc,
@@ -56,7 +57,11 @@ import {
   PerDesignSettingsMap,
   AdditionalOptionsSettings
 } from '../types';
-import { optimizeImageForDurableStore } from '../utils/imageOptimizer';
+import {
+  optimizeImageForDurableStore,
+  optimizeProductImageForFirestore,
+  FIRESTORE_SAFE_IMAGE_BUDGET_BYTES
+} from '../utils/imageOptimizer';
 import { ALL_PRODUCTS } from '../data/products';
 
 export const ADMIN_EMAILS = ['young829229@gmail.com', 'npdraggers111@gmail.com'];
@@ -445,6 +450,105 @@ export function resolveBannerUrl(url: string | undefined | null): string {
   return clean;
 }
 
+export function mapFirestoreDataToProduct(id: string, data: Record<string, any>): Product {
+  const isActive = data.active !== false;
+
+  // Ensure size-specific stock object exists
+  const sizes = Array.isArray(data.sizes) && data.sizes.length > 0 ? data.sizes : ['S', 'M', 'L', 'XL'];
+  const stock: Record<string, number> = {};
+  if (data.stock && typeof data.stock === 'object') {
+    sizes.forEach((s) => {
+      stock[s] = typeof data.stock[s] === 'number' ? data.stock[s] : 0;
+    });
+  } else {
+    sizes.forEach((s) => {
+      stock[s] = 10;
+    });
+  }
+
+  const hasAnyStock = Object.values(stock).some((qty) => Number(qty) > 0);
+
+  const rawCategories = Array.isArray(data.categories)
+    ? data.categories.map((c: any) => String(c).trim()).filter(Boolean)
+    : data.category
+      ? [String(data.category).trim()]
+      : [];
+  const typeLabel =
+    typeof data.typeLabel === 'string' && data.typeLabel.trim().length > 0
+      ? data.typeLabel.trim()
+      : 'Unisex';
+
+  const resolvedImages =
+    Array.isArray(data.images) && data.images.length > 0
+      ? data.images.filter((u: any) => typeof u === 'string' && u.trim().length > 0)
+      : data.image
+        ? [data.image]
+        : [];
+
+  const resolvedAdditionalImages =
+    Array.isArray(data.additionalImages) && data.additionalImages.length > 0
+      ? data.additionalImages.filter((u: any) => typeof u === 'string' && u.trim().length > 0)
+      : resolvedImages;
+
+  const resolvedMainImage = data.image || resolvedImages[0] || '';
+
+  return {
+    id,
+    productId: id,
+    name: data.name || '',
+    subtitle: data.subtitle || '',
+    price: Number(data.price) || 0,
+    MRP: Number(data.MRP || data.originalPrice) || Number(data.price) || 0,
+    originalPrice: Number(data.originalPrice || data.MRP) || Number(data.price) || 0,
+    priceDisplay: data.priceDisplay || undefined,
+    description: data.description || '',
+    details: Array.isArray(data.details) ? data.details : [],
+    composition: data.composition || '',
+    color: data.color || '',
+    category: data.category || rawCategories[0] || 'Tees',
+    categories: rawCategories,
+    typeLabel,
+    collection: data.collection || 'General',
+    gender: data.gender || 'unisex',
+    image: resolvedMainImage,
+    images: resolvedImages,
+    additionalImages: resolvedAdditionalImages,
+    sizes,
+    stock,
+    featured: Boolean(data.featured),
+    bestSelling: Boolean(data.bestSelling),
+    badge: data.badge || undefined,
+    active: isActive,
+    inStock: data.inStock !== false && hasAnyStock,
+    createdAt: data.createdAt,
+    updatedAt: data.updatedAt
+  };
+}
+
+/**
+ * Fetch a single product document directly from Firestore by its document ID.
+ */
+export async function getProductByIdFromFirestore(productId: string): Promise<Product | null> {
+  const cleanId = (productId || '').trim();
+  if (!cleanId) return null;
+
+  const docRef = doc(db, 'products', cleanId);
+  try {
+    const serverSnap = await getDocFromServer(docRef);
+    if (!serverSnap.exists()) return null;
+    return mapFirestoreDataToProduct(serverSnap.id, serverSnap.data());
+  } catch {
+    try {
+      const fallbackSnap = await getDoc(docRef);
+      if (!fallbackSnap.exists()) return null;
+      return mapFirestoreDataToProduct(fallbackSnap.id, fallbackSnap.data());
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, `products/${cleanId}`);
+      return null;
+    }
+  }
+}
+
 /**
  * Realtime subscription to active products from Firestore
  */
@@ -455,7 +559,6 @@ export function subscribeProducts(
   const path = 'products';
   try {
     const productsRef = collection(db, path);
-    // Listen to products collection and filter on client side
     const q = query(productsRef);
 
     const unsubscribe = onSnapshot(
@@ -470,61 +573,7 @@ export function subscribeProducts(
             return;
           }
 
-          // Ensure size-specific stock object exists
-          const sizes = Array.isArray(data.sizes) ? data.sizes : ['S', 'M', 'L', 'XL'];
-          const stock: Record<string, number> = {};
-          if (data.stock && typeof data.stock === 'object') {
-            sizes.forEach((s) => {
-              stock[s] = typeof data.stock[s] === 'number' ? data.stock[s] : 0;
-            });
-          } else {
-            sizes.forEach((s) => {
-              stock[s] = 10;
-            });
-          }
-
-          const hasAnyStock = Object.values(stock).some((qty) => Number(qty) > 0);
-
-          const rawCategories = Array.isArray(data.categories)
-            ? data.categories.map((c: any) => String(c).trim()).filter(Boolean)
-            : (data.category ? [String(data.category).trim()] : []);
-          const typeLabel = typeof data.typeLabel === 'string' && data.typeLabel.trim().length > 0
-            ? data.typeLabel.trim()
-            : 'Unisex';
-
-          products.push({
-            id: docSnap.id,
-            productId: docSnap.id,
-            name: data.name || '',
-            subtitle: data.subtitle || '',
-            price: Number(data.price) || 0,
-            MRP: Number(data.MRP || data.originalPrice) || Number(data.price) || 0,
-            originalPrice: Number(data.originalPrice || data.MRP) || Number(data.price) || 0,
-            priceDisplay: data.priceDisplay || undefined,
-            description: data.description || '',
-            details: Array.isArray(data.details) ? data.details : [],
-            composition: data.composition || '',
-            color: data.color || '',
-            category: data.category || rawCategories[0] || 'Tees',
-            categories: rawCategories,
-            typeLabel,
-            collection: data.collection || 'General',
-            gender: data.gender || 'unisex',
-            image: data.image || (Array.isArray(data.images) && data.images[0]) || '',
-            images: Array.isArray(data.images) ? data.images : (data.image ? [data.image] : []),
-            additionalImages: Array.isArray(data.additionalImages) 
-              ? data.additionalImages 
-              : (Array.isArray(data.images) ? data.images : (data.image ? [data.image] : [])),
-            sizes,
-            stock,
-            featured: Boolean(data.featured),
-            bestSelling: Boolean(data.bestSelling),
-            badge: data.badge || undefined,
-            active: isActive,
-            inStock: data.inStock !== false && hasAnyStock,
-            createdAt: data.createdAt,
-            updatedAt: data.updatedAt
-          });
+          products.push(mapFirestoreDataToProduct(docSnap.id, data));
         });
         if (products.length > 0) {
           setCanonicalProductsSync(products);
@@ -1161,7 +1210,7 @@ export async function probeStorageBucketStatus(
       accessible: false,
       httpStatus: null,
       code: 'storage/invalid-bucket',
-      details: 'No Firebase storageBucket is configured in firebase-applet-config.json.'
+      details: 'No Firebase storageBucket is configured in environment variables or firebase-applet-config.json.'
     };
   }
 
@@ -1332,178 +1381,279 @@ async function buildMeaningfulStorageError(
   });
 }
 
+export class FirestoreSizeLimitError extends Error {
+  readonly code = 'firestore/document-too-large';
+  readonly estimatedBytes: number;
+  readonly limitBytes: number;
+
+  constructor(message: string, estimatedBytes: number, limitBytes: number) {
+    super(message);
+    this.name = 'FirestoreSizeLimitError';
+    this.estimatedBytes = estimatedBytes;
+    this.limitBytes = limitBytes;
+  }
+}
+
+const utf8Encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+
+function utf8ByteLength(value: string): number {
+  if (!value) return 0;
+  return utf8Encoder ? utf8Encoder.encode(value).length : value.length * 3;
+}
+
+function estimateFirestoreValueBytes(value: unknown): number {
+  if (value === null || value === undefined) return 1;
+  if (typeof value === 'boolean') return 1;
+  if (typeof value === 'number') return 8;
+  if (typeof value === 'string') return utf8ByteLength(value) + 1;
+  if (value instanceof Date) return 8;
+  if (Array.isArray(value)) {
+    return value.reduce((sum, item) => sum + estimateFirestoreValueBytes(item), 0);
+  }
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    // Detect Firestore FieldValue sentinels (e.g. serverTimestamp)
+    if (typeof obj._methodName === 'string') return 8;
+    let total = 0;
+    for (const [k, v] of Object.entries(obj)) {
+      if (v === undefined) continue;
+      total += utf8ByteLength(k) + 1 + estimateFirestoreValueBytes(v);
+    }
+    return total;
+  }
+  return 8;
+}
+
 /**
- * Upload multiple product images to Firebase Storage under products/{productId}/
- * with Google admin auth verification, image validation, upload metadata,
- * download URL verification, and meaningful Storage error diagnostics.
+ * Estimates complete Firestore document size in bytes using Firestore's documented formula:
+ * document name size (segments + 16) + 32 bytes overhead + fields (key + 1 + value).
+ */
+export function estimateFirestoreDocumentBytes(docPath: string, data: Record<string, any>): number {
+  const pathBytes = docPath
+    .split('/')
+    .filter(Boolean)
+    .reduce((sum, seg) => sum + utf8ByteLength(seg) + 1, 16);
+
+  let fieldBytes = 0;
+  for (const [key, val] of Object.entries(data)) {
+    if (val === undefined) continue;
+    fieldBytes += utf8ByteLength(key) + 1 + estimateFirestoreValueBytes(val);
+  }
+
+  return pathBytes + 32 + fieldBytes;
+}
+
+export const FIRESTORE_DOCUMENT_MAX_BYTES = 1_048_576; // 1 MiB hard limit
+export const FIRESTORE_SAFE_DOC_LIMIT_BYTES = 1_000_000; // Leaves ~48 KB margin for server metadata
+
+/**
+ * Optimize and compress product images for direct Cloud Firestore persistence.
+ * - Preserves aspect ratio, visual clarity, texture, and sharp edges.
+ * - Converts to WebP when supported, or white-backed optimized JPEG otherwise.
+ * - Uses adaptive compression down to a strict quality floor; rejects with a clear error
+ *   if images cannot fit inside Firestore's 1 MiB document budget without losing quality.
  */
 export async function uploadProductImages(
   productId: string,
-  files: File[]
+  files: File[],
+  existingImages: string[] = []
 ): Promise<string[]> {
   if (!files || files.length === 0) {
     return [];
   }
 
-  const bucket = getConfiguredStorageBucket();
   const user = auth.currentUser;
-
   if (!user) {
-    throw new FirebaseStorageUploadError({
-      code: 'storage/unauthenticated',
-      rawCode: 'storage/unauthenticated',
-      message: '[storage/unauthenticated] You must be signed in with an authorized Google admin account to upload product images.',
-      bucket,
-      storagePath: `products/${productId}`
-    });
+    throw new Error('You must be signed in with an authorized Google admin account to upload product images.');
   }
 
   if (!user.emailVerified) {
-    throw new FirebaseStorageUploadError({
-      code: 'storage/unauthorized',
-      rawCode: 'storage/unauthorized',
-      message: `[storage/unauthorized] Google account email "${user.email || user.uid}" is not verified.`,
-      bucket,
-      storagePath: `products/${productId}`
-    });
+    throw new Error(`Google account email "${user.email || user.uid}" is not verified.`);
   }
 
-  // Ensure a fresh Firebase Auth ID token is ready for Storage HTTP requests
-  try {
-    await user.getIdToken();
-  } catch (tokenErr: any) {
-    throw new FirebaseStorageUploadError({
-      code: 'storage/unauthenticated',
-      rawCode: String(tokenErr?.code || 'storage/unauthenticated'),
-      message: `[storage/unauthenticated] Failed to obtain Firebase Auth ID token: ${tokenErr?.message || tokenErr}`,
-      bucket,
-      storagePath: `products/${productId}`
-    });
-  }
-
-  const uploadedUrls: string[] = [];
-
-  for (let idx = 0; idx < files.length; idx++) {
-    const file = files[idx];
-    const cleanFileName = (file.name || `image_${idx}.jpg`).replace(/[^a-zA-Z0-9._-]/g, '_');
-    const storagePath = `products/${productId}/${Date.now()}_${idx}_${cleanFileName}`;
-
+  // Validate all selected files up front
+  for (const file of files) {
     if (!(file instanceof File) || file.size <= 0) {
-      throw new FirebaseStorageUploadError({
-        code: 'storage/invalid-argument',
-        rawCode: 'storage/invalid-argument',
-        message: `[storage/invalid-argument] Selected file "${file?.name || 'unknown'}" is empty or invalid.`,
-        bucket,
-        storagePath
-      });
+      throw new Error(`Selected file "${file?.name || 'unknown'}" is empty or invalid.`);
     }
-
     if (file.size > MAX_PRODUCT_IMAGE_BYTES) {
-      throw new FirebaseStorageUploadError({
-        code: 'storage/invalid-argument',
-        rawCode: 'storage/invalid-argument',
-        message: `[storage/invalid-argument] Image "${file.name}" (${(file.size / (1024 * 1024)).toFixed(2)} MB) exceeds the 10 MB upload limit.`,
-        bucket,
-        storagePath
-      });
+      throw new Error(
+        `Image "${file.name}" (${(file.size / (1024 * 1024)).toFixed(2)} MB) exceeds the 10 MB upload limit.`
+      );
     }
-
     const contentType = resolveImageContentType(file);
     if (!contentType) {
-      throw new FirebaseStorageUploadError({
-        code: 'storage/invalid-argument',
-        rawCode: 'storage/invalid-argument',
-        message: `[storage/invalid-argument] File "${file.name}" (${file.type || 'unknown type'}) is not a supported image format (JPG, PNG, WEBP, GIF, AVIF).`,
-        bucket,
-        storagePath
-      });
-    }
-
-    const metadata: UploadMetadata = {
-      contentType,
-      cacheControl: 'public, max-age=31536000',
-      customMetadata: {
-        productId,
-        originalName: file.name,
-        uploadedAt: new Date().toISOString(),
-        uploaderUid: user.uid,
-        uploaderEmail: user.email || ''
-      }
-    };
-
-    const storageRef = ref(storage, storagePath);
-
-    try {
-      const uploadResult = await uploadBytes(storageRef, file, metadata);
-      const downloadUrl = await getDownloadURL(uploadResult.ref);
-
-      if (!downloadUrl || typeof downloadUrl !== 'string' || !downloadUrl.startsWith('http')) {
-        throw new FirebaseStorageUploadError({
-          code: 'storage/invalid-url',
-          rawCode: 'storage/invalid-url',
-          message: `[storage/invalid-url] Upload completed for "${storagePath}", but Firebase Storage did not return a valid download URL.`,
-          bucket,
-          storagePath
-        });
-      }
-
-      uploadedUrls.push(downloadUrl);
-    } catch (uploadErr: any) {
-      throw await buildMeaningfulStorageError(uploadErr, bucket, storagePath);
+      throw new Error(
+        `File "${file.name}" (${file.type || 'unknown type'}) is not a supported image format (JPG, PNG, WEBP, GIF, AVIF).`
+      );
     }
   }
 
-  return uploadedUrls;
+  const existingImageBytes = existingImages.reduce(
+    (sum, url) => sum + (typeof url === 'string' ? utf8ByteLength(url) + 1 : 0),
+    0
+  );
+
+  const remainingBudget = FIRESTORE_SAFE_IMAGE_BUDGET_BYTES - existingImageBytes;
+  if (remainingBudget < 75_000) {
+    throw new Error(
+      'This product is already near Cloud Firestore\'s 1 MiB document limit. Remove an existing photo before adding another so image quality is preserved.'
+    );
+  }
+
+  // Give single-image products maximum visual fidelity; divide cleanly across multi-photo batches
+  const perImageBudget = Math.max(
+    75_000,
+    Math.min(580_000, Math.floor(remainingBudget / files.length))
+  );
+
+  const encodedUrls: string[] = [];
+  let runningImageBytes = existingImageBytes;
+
+  for (const file of files) {
+    const optimized = await optimizeProductImageForFirestore(file, perImageBudget);
+    const nextTotal = runningImageBytes + optimized.sizeBytes + 1;
+    if (nextTotal > FIRESTORE_SAFE_IMAGE_BUDGET_BYTES) {
+      throw new Error(
+        `Adding "${file.name}" (${Math.ceil(optimized.sizeBytes / 1024)} KB) would exceed Cloud Firestore's 1 MiB per-document limit. Please upload fewer photos per product or remove an existing photo.`
+      );
+    }
+    runningImageBytes = nextTotal;
+    encodedUrls.push(optimized.dataUrl);
+  }
+
+  return encodedUrls;
+}
+
+export class ProductValidationError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'ProductValidationError';
+    this.code = code;
+  }
 }
 
 /**
  * Save / Update Product in Firestore.
- * Product image uploads execute prior to Firestore persistence so Storage errors surface
- * with their real Firebase Storage error code instead of being wrapped as Firestore errors.
+ * - Creates a separate document with a guaranteed unique ID when adding a new product.
+ * - Loads/verifies and updates ONLY that exact document when editing an existing product.
+ * - Prevents duplicate product titles and accidental document overwrites.
+ * - Optimizes pending image files and verifies complete Firestore document size (< 1 MiB) before committing.
  */
 export async function saveProductToFirestore(
   productData: Partial<Product>,
-  newImageFiles?: File[]
+  newImageFiles?: File[],
+  options?: { isNew?: boolean }
 ): Promise<string> {
-  const productId = productData.id || productData.productId || doc(collection(db, 'products')).id;
+  const existingId = String(productData.id || productData.productId || '').trim();
+  const isCreating = options?.isNew !== undefined ? options.isNew : !existingId;
+
+  if (!isCreating && !existingId) {
+    throw new ProductValidationError(
+      'product/missing-id',
+      'Cannot update product because its Firestore document ID is missing.'
+    );
+  }
+
+  const trimmedTitle = String(productData.name || '').trim();
+  if (!trimmedTitle) {
+    throw new ProductValidationError('product/invalid-title', 'Product title is required.');
+  }
+  const normalizedTitle = trimmedTitle.toLowerCase();
+
+  // Always mint a fresh unique Firestore document ID for new products; never reuse or overwrite another product's ID
+  const productId = isCreating ? doc(collection(db, 'products')).id : existingId;
   const path = `products/${productId}`;
 
   let images = Array.isArray(productData.images)
     ? productData.images.filter((url): url is string => typeof url === 'string' && url.trim().length > 0)
     : [];
 
-  // 1. Upload new image files to Firebase Storage first (surfaces real Storage errors cleanly)
+  if (images.length === 0 && typeof productData.image === 'string' && productData.image.trim().length > 0) {
+    images = [productData.image.trim()];
+  }
+
+  // 1. Optimize & encode any newly attached image files for Firestore
   if (newImageFiles && newImageFiles.length > 0) {
-    const newUrls = await uploadProductImages(productId, newImageFiles);
+    const newUrls = await uploadProductImages(productId, newImageFiles, images);
     images = [...images, ...newUrls];
   }
 
   try {
+    const docRef = doc(db, 'products', productId);
+    const existingSnap = await getDoc(docRef);
+
+    if (isCreating && existingSnap.exists()) {
+      throw new ProductValidationError(
+        'product/id-collision',
+        `A product document with ID "${productId}" already exists. Retry saving to generate a new unique ID.`
+      );
+    }
+
+    if (!isCreating && !existingSnap.exists()) {
+      throw new ProductValidationError(
+        'product/not-found',
+        `Product "${trimmedTitle}" (${productId}) no longer exists in Firestore. It may have been deleted.`
+      );
+    }
+
+    // Prevent duplicate product creation or accidental rename collisions with another existing product
+    const existingOriginalTitle = String(existingSnap.data()?.name || '').trim().toLowerCase();
+    const shouldCheckDuplicateTitle = isCreating || normalizedTitle !== existingOriginalTitle;
+
+    if (shouldCheckDuplicateTitle) {
+      const allProductsSnap = await getDocs(collection(db, 'products'));
+      let conflictingId = '';
+      allProductsSnap.forEach((otherDoc) => {
+        if (otherDoc.id === productId) return;
+        const otherTitle = String(otherDoc.data()?.name || '').trim().toLowerCase();
+        if (otherTitle && otherTitle === normalizedTitle) {
+          conflictingId = otherDoc.id;
+        }
+      });
+
+      if (conflictingId) {
+        throw new ProductValidationError(
+          'product/duplicate-title',
+          `A product titled "${trimmedTitle}" already exists (ID: ${conflictingId}). Edit that existing product or use a distinct title.`
+        );
+      }
+    }
+
     const mainImage = images[0] || productData.image || '';
+    const hasEmbeddedDataUrl =
+      images.some((url) => url.startsWith('data:image/')) || mainImage.startsWith('data:image/');
 
     // Standardize sizes and stock
-    const sizes = Array.isArray(productData.sizes) && productData.sizes.length > 0 
-      ? productData.sizes 
-      : ['S', 'M', 'L', 'XL'];
+    const sizes =
+      Array.isArray(productData.sizes) && productData.sizes.length > 0
+        ? productData.sizes
+        : ['S', 'M', 'L', 'XL'];
 
     const stock: Record<string, number> = {};
-    sizes.forEach(s => {
-      stock[s] = (productData.stock && typeof productData.stock[s] === 'number') 
-        ? productData.stock[s] 
-        : 10;
+    sizes.forEach((s) => {
+      stock[s] =
+        productData.stock && typeof productData.stock[s] === 'number'
+          ? Math.max(0, productData.stock[s])
+          : 10;
     });
 
-    const anyStock = Object.values(stock).some(q => q > 0);
+    const anyStock = Object.values(stock).some((q) => q > 0);
 
     const categoriesList = Array.isArray(productData.categories)
       ? Array.from(new Set(productData.categories.map((c) => String(c).trim()).filter(Boolean)))
-      : (productData.category ? [String(productData.category).trim()] : []);
+      : productData.category
+        ? [String(productData.category).trim()]
+        : [];
 
     const primaryCategory = categoriesList[0] || productData.category || 'Tees';
     const typeLabel = productData.typeLabel?.trim() || 'Unisex';
 
     const docData: Record<string, any> = {
-      name: productData.name?.trim() || 'Untitled Product',
+      productId,
+      name: trimmedTitle,
       subtitle: productData.subtitle?.trim() || '',
       price: Number(productData.price) || 0,
       MRP: Number(productData.MRP || productData.originalPrice) || Number(productData.price) || 0,
@@ -1514,13 +1664,16 @@ export async function saveProductToFirestore(
       typeLabel: typeLabel,
       collection: productData.collection || 'General',
       gender: productData.gender || 'unisex',
-      image: mainImage,
+      // Avoid duplicating embedded base64 data URLs across image / images / additionalImages
+      image: hasEmbeddedDataUrl ? '' : mainImage,
       images: images,
-      additionalImages: images,
+      additionalImages: hasEmbeddedDataUrl ? [] : images,
       sizes: sizes,
       stock: stock,
       featured: Boolean(productData.featured),
-      bestSelling: categoriesList.some(c => c.toLowerCase() === 'best selling') || (Array.isArray(productData.categories) ? false : Boolean(productData.bestSelling)),
+      bestSelling:
+        categoriesList.some((c) => c.toLowerCase() === 'best selling') ||
+        (Array.isArray(productData.categories) ? false : Boolean(productData.bestSelling)),
       badge: productData.badge?.trim() || '',
       active: productData.active !== false,
       inStock: productData.inStock !== false && anyStock,
@@ -1530,24 +1683,37 @@ export async function saveProductToFirestore(
       updatedAt: serverTimestamp()
     };
 
-    const docRef = doc(db, 'products', productId);
-    const existingSnap = await getDoc(docRef);
-    const previousImages: string[] = existingSnap.exists() && Array.isArray(existingSnap.data()?.images)
-      ? existingSnap.data()!.images
-      : [];
+    const previousImages: string[] =
+      existingSnap.exists() && Array.isArray(existingSnap.data()?.images)
+        ? existingSnap.data()!.images
+        : [];
 
-    if (!existingSnap.exists()) {
+    if (isCreating) {
       docData.createdAt = serverTimestamp();
     }
 
-    await setDoc(docRef, docData, { merge: true });
+    // 2. Check complete Firestore document size BEFORE saving (never silently truncate)
+    const estimatedBytes = estimateFirestoreDocumentBytes(path, docData);
+    if (estimatedBytes > FIRESTORE_SAFE_DOC_LIMIT_BYTES) {
+      const estimatedKB = Math.ceil(estimatedBytes / 1024);
+      const maxKB = Math.floor(FIRESTORE_SAFE_DOC_LIMIT_BYTES / 1024);
+      throw new FirestoreSizeLimitError(
+        `Product document size (~${estimatedKB} KB) exceeds the ${maxKB} KB safe threshold for Cloud Firestore's 1 MiB per-document limit. Remove an image or shorten text instead of losing image quality.`,
+        estimatedBytes,
+        FIRESTORE_SAFE_DOC_LIMIT_BYTES
+      );
+    }
 
-    // Best-effort cleanup of removed Firebase Storage images when editing a product
+    if (isCreating) {
+      await setDoc(docRef, docData);
+    } else {
+      await setDoc(docRef, docData, { merge: true });
+    }
+
+    // Best-effort cleanup if product previously referenced legacy Storage URLs
     const bucket = getConfiguredStorageBucket();
     const removedStorageUrls = previousImages.filter(
-      (oldUrl) =>
-        !images.includes(oldUrl) &&
-        isFirebaseStorageUrlForProject(oldUrl, bucket)
+      (oldUrl) => !images.includes(oldUrl) && isFirebaseStorageUrlForProject(oldUrl, bucket)
     );
     if (removedStorageUrls.length > 0) {
       Promise.allSettled(
@@ -1557,41 +1723,56 @@ export async function saveProductToFirestore(
 
     return productId;
   } catch (error) {
+    if (error instanceof FirestoreSizeLimitError || error instanceof ProductValidationError) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
     throw error;
   }
 }
 
 /**
- * Delete Product from Firestore and clean up any associated Firebase Storage product images
+ * Delete only the specified product document from Firestore (and clean up any legacy Storage images).
  */
 export async function deleteProductFromFirestore(productId: string): Promise<void> {
-  const path = `products/${productId}`;
+  const cleanId = (productId || '').trim();
+  if (!cleanId) {
+    throw new ProductValidationError(
+      'product/missing-id',
+      'Cannot delete product because its Firestore document ID is missing.'
+    );
+  }
+  const path = `products/${cleanId}`;
   const bucket = getConfiguredStorageBucket();
   let storageUrlsToDelete: string[] = [];
 
   try {
-    const docRef = doc(db, 'products', productId);
+    const docRef = doc(db, 'products', cleanId);
     const existingSnap = await getDoc(docRef);
-    if (existingSnap.exists()) {
-      const data = existingSnap.data();
-      const rawUrls = [
-        ...(Array.isArray(data?.images) ? data.images : []),
-        ...(Array.isArray(data?.additionalImages) ? data.additionalImages : []),
-        data?.image
-      ];
-      storageUrlsToDelete = Array.from(
-        new Set(
-          rawUrls.filter(
-            (u): u is string =>
-              typeof u === 'string' && isFirebaseStorageUrlForProject(u, bucket)
-          )
-        )
-      );
+    if (!existingSnap.exists()) {
+      return;
     }
+
+    const data = existingSnap.data();
+    const rawUrls = [
+      ...(Array.isArray(data?.images) ? data.images : []),
+      ...(Array.isArray(data?.additionalImages) ? data.additionalImages : []),
+      data?.image
+    ];
+    storageUrlsToDelete = Array.from(
+      new Set(
+        rawUrls.filter(
+          (u): u is string =>
+            typeof u === 'string' && isFirebaseStorageUrlForProject(u, bucket)
+        )
+      )
+    );
 
     await deleteDoc(docRef);
   } catch (error) {
+    if (error instanceof ProductValidationError) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 
@@ -2158,8 +2339,8 @@ export async function uploadBannerImageToStorage(
   const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
   const timestamp = Date.now();
   const storagePath = `banners/${gender}_hero_${timestamp}_${cleanName}`;
-  const bucketName = storage.app.options.storageBucket || 'gen-lang-client-0600433059.firebasestorage.app';
-  const projectId = storage.app.options.projectId || 'gen-lang-client-0600433059';
+  const bucketName = getConfiguredStorageBucket();
+  const projectId = getConfiguredProjectId();
 
   console.log('[Firebase Storage Upload Audit]', {
     stage: 'audit-environment',

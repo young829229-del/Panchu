@@ -19,8 +19,19 @@ import { PanchuLogo } from '../PanchuLogo';
 import {
   getCanonicalSizesSync,
   getCanonicalProductTypesSync,
-  subscribeSizes
+  subscribeSizes,
+  getProductByIdFromFirestore
 } from '../../services/firebaseService';
+import {
+  optimizeProductImageForFirestore,
+  OptimizedImageResult,
+  FIRESTORE_SAFE_IMAGE_BUDGET_BYTES
+} from '../../utils/imageOptimizer';
+
+interface PendingOptimizedImage {
+  file: File;
+  result: OptimizedImageResult;
+}
 
 interface ProductEditorViewProps {
   product: Partial<Product>;
@@ -103,12 +114,15 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
     id: initialProduct.id
   });
 
-  const [newImageFiles, setNewImageFiles] = useState<File[]>([]);
-  const [imagePreviewUrls, setImagePreviewUrls] = useState<string[]>([]);
+  const [pendingOptimizedImages, setPendingOptimizedImages] = useState<PendingOptimizedImage[]>([]);
+  const [isOptimizingImages, setIsOptimizingImages] = useState<boolean>(false);
+  const [isLoadingFreshDoc, setIsLoadingFreshDoc] = useState<boolean>(false);
   const [error, setError] = useState<string>(initialError || '');
   const [saveSuccess, setSaveSuccess] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const previewUrlsRef = useRef<string[]>([]);
+  const hasUserEditedRef = useRef<boolean>(false);
+
+  const imagePreviewUrls = pendingOptimizedImages.map((item) => item.result.dataUrl);
 
   useEffect(() => {
     if (initialError) {
@@ -116,15 +130,55 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
     }
   }, [initialError]);
 
+  // Load authoritative product record directly from its existing Firestore document when editing
   useEffect(() => {
-    previewUrlsRef.current = imagePreviewUrls;
-  }, [imagePreviewUrls]);
+    const targetId = (initialProduct.id || initialProduct.productId || '').trim();
+    if (isNew || !targetId) return;
 
-  useEffect(() => {
+    let cancelled = false;
+    setIsLoadingFreshDoc(true);
+
+    getProductByIdFromFirestore(targetId)
+      .then((freshDoc) => {
+        if (cancelled) return;
+        if (!freshDoc) {
+          setError(`Product record "${targetId}" could not be found in Firestore.`);
+          return;
+        }
+        if (hasUserEditedRef.current) return;
+
+        const freshCategories =
+          Array.isArray(freshDoc.categories) && freshDoc.categories.length > 0
+            ? freshDoc.categories
+            : freshDoc.category
+              ? [freshDoc.category]
+              : ['Best Selling'];
+
+        setFormData({
+          ...freshDoc,
+          id: freshDoc.id,
+          productId: freshDoc.id,
+          categories: freshCategories,
+          category: freshDoc.category || freshCategories[0] || 'Tees',
+          images: Array.isArray(freshDoc.images) && freshDoc.images.length > 0
+            ? freshDoc.images
+            : freshDoc.image
+              ? [freshDoc.image]
+              : [],
+          image: freshDoc.image || (Array.isArray(freshDoc.images) && freshDoc.images[0]) || ''
+        });
+      })
+      .catch(() => {
+        // Keep initial snapshot if offline/network transient
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingFreshDoc(false);
+      });
+
     return () => {
-      previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      cancelled = true;
     };
-  }, []);
+  }, [isNew, initialProduct.id, initialProduct.productId]);
 
   const totalStock = Object.values(formData.stock || {}).reduce<number>(
     (acc, val) => acc + Number(val || 0),
@@ -136,47 +190,125 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
       ? Math.round(((formData.MRP - formData.price) / formData.MRP) * 100)
       : 0;
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      const files: File[] = Array.from(e.target.files);
-      const validFiles: File[] = [];
-      const previews: string[] = [];
+  const existingImagesBytes = (formData.images || []).reduce(
+    (sum, url) => sum + (typeof url === 'string' ? new TextEncoder().encode(url).length + 1 : 0),
+    0
+  );
+  const pendingImagesBytes = pendingOptimizedImages.reduce(
+    (sum, item) => sum + item.result.sizeBytes + 1,
+    0
+  );
+  const totalImagesBytes = existingImagesBytes + pendingImagesBytes;
 
-      for (const file of files) {
-        const ext = file.name.split('.').pop()?.toLowerCase() || '';
-        const hasValidImageMime =
-          file.type.toLowerCase().startsWith('image/') ||
-          ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'heic', 'heif'].includes(ext);
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!e.target.files || e.target.files.length === 0) return;
 
-        if (!hasValidImageMime) {
-          setError(`[storage/invalid-argument] File "${file.name}" is not a supported image format.`);
-          continue;
+    const files: File[] = Array.from(e.target.files);
+    e.target.value = '';
+
+    const validFiles: File[] = [];
+    for (const file of files) {
+      const ext = file.name.split('.').pop()?.toLowerCase() || '';
+      const hasValidImageMime =
+        file.type.toLowerCase().startsWith('image/') ||
+        ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'heic', 'heif'].includes(ext);
+
+      if (!hasValidImageMime) {
+        setError(`File "${file.name}" is not a supported image format (JPG, PNG, WEBP, GIF, AVIF).`);
+        return;
+      }
+      if (file.size <= 0) {
+        setError(`File "${file.name}" is empty.`);
+        return;
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        setError(
+          `Image "${file.name}" (${(file.size / (1024 * 1024)).toFixed(2)} MB) exceeds the 10 MB upload limit.`
+        );
+        return;
+      }
+
+      validFiles.push(file);
+    }
+
+    if (validFiles.length === 0) return;
+
+    hasUserEditedRef.current = true;
+    setError('');
+    setIsOptimizingImages(true);
+
+    try {
+      const remainingForNewBatch = FIRESTORE_SAFE_IMAGE_BUDGET_BYTES - totalImagesBytes;
+      const perImageTarget = Math.max(
+        75_000,
+        Math.min(580_000, Math.floor(Math.max(remainingForNewBatch, 0) / validFiles.length))
+      );
+
+      let canFitAppend = remainingForNewBatch >= 75_000 * validFiles.length;
+      const appended: PendingOptimizedImage[] = [];
+
+      if (canFitAppend) {
+        try {
+          let running = totalImagesBytes;
+          for (const file of validFiles) {
+            const optimized = await optimizeProductImageForFirestore(file, perImageTarget);
+            if (running + optimized.sizeBytes + 1 > FIRESTORE_SAFE_IMAGE_BUDGET_BYTES) {
+              canFitAppend = false;
+              break;
+            }
+            running += optimized.sizeBytes + 1;
+            appended.push({ file, result: optimized });
+          }
+        } catch {
+          canFitAppend = false;
         }
-        if (file.size <= 0) {
-          setError(`[storage/invalid-argument] File "${file.name}" is empty.`);
-          continue;
-        }
-        if (file.size > 10 * 1024 * 1024) {
-          setError(
-            `[storage/invalid-argument] Image "${file.name}" (${(file.size / (1024 * 1024)).toFixed(2)} MB) exceeds the 10 MB limit.`
+      }
+
+      if (canFitAppend) {
+        setPendingOptimizedImages((prev) => [...prev, ...appended]);
+        return;
+      }
+
+      // If appending on top of previously high-budgeted pending images was tight,
+      // rebalance all pending files fairly within the quality floor.
+      const allPendingFiles = [...pendingOptimizedImages.map((p) => p.file), ...validFiles];
+      const totalAvailableForPending = FIRESTORE_SAFE_IMAGE_BUDGET_BYTES - existingImagesBytes;
+      if (totalAvailableForPending < 75_000 * allPendingFiles.length) {
+        throw new Error(
+          `Cannot fit ${allPendingFiles.length} high-resolution photos inside Cloud Firestore's 1 MiB document limit without losing image quality. Remove an existing photo or upload fewer photos per product.`
+        );
+      }
+
+      const balancedTarget = Math.max(
+        75_000,
+        Math.min(580_000, Math.floor(totalAvailableForPending / allPendingFiles.length))
+      );
+
+      const rebalanced: PendingOptimizedImage[] = [];
+      let runningBytes = existingImagesBytes;
+
+      for (const file of allPendingFiles) {
+        const optimized = await optimizeProductImageForFirestore(file, balancedTarget);
+        if (runningBytes + optimized.sizeBytes + 1 > FIRESTORE_SAFE_IMAGE_BUDGET_BYTES) {
+          throw new Error(
+            `Combined images exceed Cloud Firestore's 1 MiB document limit at minimum high-quality settings. Remove an image or upload fewer photos per product.`
           );
-          continue;
         }
-
-        validFiles.push(file);
-        previews.push(URL.createObjectURL(file as Blob));
+        runningBytes += optimized.sizeBytes + 1;
+        rebalanced.push({ file, result: optimized });
       }
 
-      if (validFiles.length > 0) {
-        setError('');
-        setNewImageFiles((prev) => [...prev, ...validFiles]);
-        setImagePreviewUrls((prev) => [...prev, ...previews]);
-      }
-      e.target.value = '';
+      setPendingOptimizedImages(rebalanced);
+    } catch (optErr: any) {
+      setError(optErr?.message || 'Failed to optimize selected product image.');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } finally {
+      setIsOptimizingImages(false);
     }
   };
 
   const handleRemoveExistingImage = (idxToRemove: number) => {
+    hasUserEditedRef.current = true;
     const updatedImages = (formData.images || []).filter((_, idx) => idx !== idxToRemove);
     const updatedPrimary = updatedImages[0] || '';
     setFormData({
@@ -187,15 +319,12 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
   };
 
   const handleRemoveNewImage = (idxToRemove: number) => {
-    const urlToRevoke = imagePreviewUrls[idxToRemove];
-    if (urlToRevoke) {
-      URL.revokeObjectURL(urlToRevoke);
-    }
-    setNewImageFiles((prev) => prev.filter((_, idx) => idx !== idxToRemove));
-    setImagePreviewUrls((prev) => prev.filter((_, idx) => idx !== idxToRemove));
+    hasUserEditedRef.current = true;
+    setPendingOptimizedImages((prev) => prev.filter((_, idx) => idx !== idxToRemove));
   };
 
   const handleSetPrimaryExistingImage = (url: string) => {
+    hasUserEditedRef.current = true;
     const existing = (formData.images || []).filter((img) => img !== url);
     setFormData({
       ...formData,
@@ -276,17 +405,35 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
       return;
     }
 
+    if (isSaving || isOptimizingImages) {
+      if (isOptimizingImages) {
+        setError('Please wait for image optimization to finish before saving.');
+      }
+      return;
+    }
+
     setError('');
+
     try {
+      const optimizedPendingUrls = pendingOptimizedImages.map((item) => item.result.dataUrl);
+      const mergedImages = [...(formData.images || []), ...optimizedPendingUrls];
+      const primaryImage =
+        formData.image && mergedImages.includes(formData.image)
+          ? formData.image
+          : mergedImages[0] || '';
       const dataToSave: Partial<Product> = {
         ...formData,
+        id: isNew ? undefined : (formData.id || initialProduct.id),
+        productId: isNew ? undefined : (formData.productId || formData.id || initialProduct.id),
+        image: primaryImage,
+        images: mergedImages,
         category: formData.categories?.[0] || formData.category || 'Tees',
         categories: formData.categories && formData.categories.length > 0 ? formData.categories : ['Best Selling'],
         typeLabel: formData.typeLabel?.trim() || 'Unisex',
         sizes: formData.sizes && formData.sizes.length > 0 ? formData.sizes : ['S', 'M', 'L', 'XL'],
         stock: formData.stock || {}
       };
-      await onSave(dataToSave, newImageFiles);
+      await onSave(dataToSave, []);
       setSaveSuccess(true);
       setTimeout(() => {
         setSaveSuccess(false);
@@ -328,6 +475,9 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
               <h1 className="text-sm sm:text-base font-bold text-stone-900 truncate">
                 {formData.name || 'Untitled Product'}
               </h1>
+              {isLoadingFreshDoc && (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-stone-400 shrink-0" />
+              )}
             </div>
           </div>
 
@@ -398,7 +548,13 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8">
+        <form
+          onSubmit={handleSubmit}
+          onChangeCapture={() => {
+            hasUserEditedRef.current = true;
+          }}
+          className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8"
+        >
           
           {/* LEFT COLUMN: Main Info, Pricing, Description, Sizes (8 Cols) */}
           <div className="lg:col-span-8 space-y-6">
@@ -681,10 +837,20 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="px-3 py-1.5 rounded-xl bg-[#ff4d4f] hover:bg-[#e04345] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-2xs transition-colors"
+                  disabled={isOptimizingImages}
+                  className="px-3 py-1.5 rounded-xl bg-[#ff4d4f] hover:bg-[#e04345] disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-2xs transition-colors"
                 >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Upload</span>
+                  {isOptimizingImages ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Optimizing...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Upload</span>
+                    </>
+                  )}
                 </button>
               </div>
 
@@ -728,9 +894,16 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
 
               {/* Image Thumbnails Gallery */}
               <div className="space-y-2">
-                <span className="text-[11px] font-bold text-stone-600 block">
-                  Gallery ({(formData.images?.length || 0) + imagePreviewUrls.length} Photos)
-                </span>
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-stone-600">
+                    Gallery ({(formData.images?.length || 0) + imagePreviewUrls.length} Photos)
+                  </span>
+                  {totalImagesBytes > 0 && (
+                    <span className="text-[10px] font-mono text-stone-400">
+                      {Math.ceil(totalImagesBytes / 1024)} KB / {Math.floor(FIRESTORE_SAFE_IMAGE_BUDGET_BYTES / 1024)} KB
+                    </span>
+                  )}
+                </div>
 
                 <div className="grid grid-cols-3 gap-2">
                   {/* Existing Images */}
@@ -773,15 +946,16 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
                     );
                   })}
 
-                  {/* Newly Uploaded Images (Pending Save) */}
-                  {imagePreviewUrls.map((previewUrl, idx) => (
+                  {/* Newly Optimized Images (Previewed before saving to Firestore) */}
+                  {pendingOptimizedImages.map((item, idx) => (
                     <div
                       key={`new-${idx}`}
+                      title={`${item.result.width}x${item.result.height} · ${item.result.mimeType === 'image/webp' ? 'WebP' : 'JPEG'} · ${Math.ceil(item.result.sizeBytes / 1024)} KB`}
                       className="group relative aspect-square rounded-xl overflow-hidden border-2 border-dashed border-emerald-500 bg-emerald-50/20"
                     >
-                      <img src={previewUrl} alt="" className="w-full h-full object-cover" />
+                      <img src={item.result.dataUrl} alt="" className="w-full h-full object-cover" />
                       <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[8px] font-mono font-bold">
-                        NEW
+                        {item.result.mimeType === 'image/webp' ? 'WEBP' : 'JPEG'} · {Math.ceil(item.result.sizeBytes / 1024)}KB
                       </span>
                       <button
                         type="button"

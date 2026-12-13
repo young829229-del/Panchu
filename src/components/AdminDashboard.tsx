@@ -16,7 +16,8 @@ import {
   storage,
   app,
   getConfiguredStorageBucket,
-  getConfiguredProjectId
+  getConfiguredProjectId,
+  getFirebaseConfigDiagnostics
 } from '../firebase';
 import { ref, uploadBytes, uploadBytesResumable, getDownloadURL, deleteObject } from 'firebase/storage';
 import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
@@ -140,6 +141,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [imagePreviewUrls, setImagePreviewUrls] = useState<string[]>([]);
   const [isSavingProduct, setIsSavingProduct] = useState<boolean>(false);
   const [productSaveError, setProductSaveError] = useState<string>('');
+  const [productFeedback, setProductFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Admin Invite & Sync State
   const [newAdminEmail, setNewAdminEmail] = useState<string>('');
@@ -162,16 +164,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const storageOptions = storage?.app?.options || {};
     const authUser = auth?.currentUser;
 
+    const configDiag = getFirebaseConfigDiagnostics();
+
     const diagnostics = {
       context,
       timestamp: new Date().toISOString(),
       firebaseApp: {
         name: app?.name || '[DEFAULT]',
         projectId: appOptions.projectId || 'NOT_SET',
-        storageBucket: appOptions.storageBucket || 'NOT_SET',
+        storageBucket: getConfiguredStorageBucket() || 'NOT_SET',
         authDomain: appOptions.authDomain || 'NOT_SET',
+        firestoreDatabaseId: configDiag.firestoreDatabaseId,
         appId: appOptions.appId || 'NOT_SET',
-        databaseURL: appOptions.databaseURL || 'NOT_SET',
         apiKeyPresent: Boolean(appOptions.apiKey)
       },
       storageInstance: {
@@ -188,23 +192,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       },
       configurationChecks: {
         hasProjectId: Boolean(appOptions.projectId),
-        hasStorageBucket: Boolean(appOptions.storageBucket),
+        hasStorageBucket: Boolean(getConfiguredStorageBucket()),
         bucketFormatValid: Boolean(
-          appOptions.storageBucket &&
-          (appOptions.storageBucket.endsWith('.firebasestorage.app') ||
-           appOptions.storageBucket.endsWith('.appspot.com') ||
-           appOptions.storageBucket.startsWith('gs://'))
+          getConfiguredStorageBucket() &&
+          (getConfiguredStorageBucket().endsWith('.firebasestorage.app') ||
+           getConfiguredStorageBucket().endsWith('.appspot.com'))
         ),
         projectIdMatchesBucketPrefix: Boolean(
           appOptions.projectId &&
-          appOptions.storageBucket &&
-          appOptions.storageBucket.includes(appOptions.projectId)
-        )
+          getConfiguredStorageBucket() &&
+          getConfiguredStorageBucket().includes(appOptions.projectId)
+        ),
+        ignoredStaleEnvVars: configDiag.ignoredStaleEnvVars
       }
     };
 
     console.group(`[Firebase Diagnostic Audit: ${context.toUpperCase()}]`);
     console.log('Firebase Configuration & Storage Health Check:', diagnostics);
+    if (configDiag.ignoredStaleEnvVars.length > 0) {
+      configDiag.ignoredStaleEnvVars.forEach((notice) => {
+        console.warn('[Firebase Stale Env Notice]', notice);
+      });
+    }
     if (!diagnostics.configurationChecks.hasStorageBucket) {
       console.error('[Firebase Diagnostic Warning] storageBucket is missing from app.options!');
     }
@@ -363,6 +372,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Product Edit Handlers
   const handleOpenProductModal = (product?: Product) => {
     setProductSaveError('');
+    setProductFeedback(null);
     setNewImageFiles([]);
     setImagePreviewUrls([]);
     if (product) {
@@ -400,15 +410,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingProduct) return;
     if (!editingProduct?.name?.trim()) {
       setProductSaveError('Product title is required');
       return;
     }
+    const isNew = !editingProduct.id && !editingProduct.productId;
     setIsSavingProduct(true);
     try {
-      await saveProductToFirestore(editingProduct, newImageFiles);
+      const savedId = await saveProductToFirestore(editingProduct, newImageFiles, { isNew });
       setIsProductModalOpen(false);
       setEditingProduct(null);
+      setProductFeedback({
+        type: 'success',
+        message: isNew
+          ? `Created "${editingProduct.name}" (ID: ${savedId}) in Firestore.`
+          : `Saved changes to "${editingProduct.name}" (ID: ${savedId}).`
+      });
     } catch (err: any) {
       setProductSaveError(err.message || 'Failed to save product');
     } finally {
@@ -420,8 +438,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (window.confirm(`Permanently delete "${name}" from Firebase?`)) {
       try {
         await deleteProductFromFirestore(productId);
+        setEditingProduct((current) => (current?.id === productId ? null : current));
+        setProductFeedback({
+          type: 'success',
+          message: `Deleted "${name}" (${productId}) from Firestore without affecting other products.`
+        });
       } catch (err: any) {
-        alert(err.message);
+        setProductFeedback({
+          type: 'error',
+          message: err?.message || `Failed to delete "${name}".`
+        });
       }
     }
   };
@@ -528,8 +554,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
     const timestamp = Date.now();
     const storagePath = `banners/${gender}_hero_${timestamp}_${cleanName}`;
-    const storageBucket = getConfiguredStorageBucket() || storage.app.options.storageBucket || 'gen-lang-client-0600433059.firebasestorage.app';
-    const projectId = getConfiguredProjectId() || storage.app.options.projectId || 'gen-lang-client-0600433059';
+    const storageBucket = getConfiguredStorageBucket();
+    const projectId = getConfiguredProjectId();
 
     console.log('[Banner Upload Stage 2: Storage Path Preparation]', {
       gender,
@@ -856,16 +882,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Full-Screen Dedicated Product Editor Page
   if (editingProduct) {
+    const isCreatingProduct = !editingProduct.id && !editingProduct.productId;
     return (
       <ProductEditorView
         product={editingProduct}
-        isNew={!editingProduct.id}
+        isNew={isCreatingProduct}
         onSave={async (updatedProductData, newFiles) => {
+          if (isSavingProduct) return;
           setIsSavingProduct(true);
           setProductSaveError('');
           try {
-            await saveProductToFirestore(updatedProductData, newFiles);
+            const savedId = await saveProductToFirestore(updatedProductData, newFiles, {
+              isNew: isCreatingProduct
+            });
             setEditingProduct(null);
+            setProductFeedback({
+              type: 'success',
+              message: isCreatingProduct
+                ? `Created "${updatedProductData.name}" (ID: ${savedId}) in Firestore.`
+                : `Updated "${updatedProductData.name}" (ID: ${savedId}) in Firestore.`
+            });
           } catch (err: any) {
             setProductSaveError(err.message || 'Failed to save product');
             throw err;
@@ -1005,6 +1041,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <span>Add New Product</span>
                   </button>
                 </div>
+
+                {productFeedback && (
+                  <div
+                    className={`p-3.5 rounded-2xl border text-xs flex items-center justify-between gap-3 ${
+                      productFeedback.type === 'success'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-red-50 border-red-200 text-red-800'
+                    }`}
+                  >
+                    <span>{productFeedback.message}</span>
+                    <button
+                      type="button"
+                      onClick={() => setProductFeedback(null)}
+                      className="text-current opacity-60 hover:opacity-100 cursor-pointer font-bold px-1"
+                      aria-label="Dismiss message"
+                    >
+                      ×
+                    </button>
+                  </div>
+                )}
 
                 {/* Products Grid */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">

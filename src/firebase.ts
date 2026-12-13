@@ -11,21 +11,91 @@ import {
 import { getStorage } from 'firebase/storage';
 import firebaseConfigJson from '../firebase-applet-config.json';
 
-// Combine default Firebase configuration with any environment overrides
+function readViteEnv(key: string): string {
+  if (typeof import.meta === 'undefined' || !import.meta.env) return '';
+  const raw = (import.meta.env as Record<string, unknown>)[key];
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+function normalizeBucketName(rawBucket: unknown, projectId: unknown): string {
+  const bucketStr = typeof rawBucket === 'string' ? rawBucket.trim() : '';
+  if (bucketStr) {
+    return bucketStr.replace(/^gs:\/\//i, '').replace(/\/+$/, '');
+  }
+  const pid = typeof projectId === 'string' ? projectId.trim() : '';
+  return pid ? `${pid}.firebasestorage.app` : '';
+}
+
+// Primary & canonical Firebase configuration from firebase-applet-config.json (gen-lang-client-0600433059)
 const configJson = firebaseConfigJson as Record<string, any>;
+const resolvedProjectId = typeof configJson.projectId === 'string' ? configJson.projectId.trim() : '';
+const resolvedApiKey = typeof configJson.apiKey === 'string' ? configJson.apiKey.trim() : '';
+const resolvedAuthDomain = typeof configJson.authDomain === 'string' ? configJson.authDomain.trim() : '';
+const resolvedStorageBucket = normalizeBucketName(configJson.storageBucket, resolvedProjectId);
+const resolvedMessagingSenderId =
+  typeof configJson.messagingSenderId === 'string' ? configJson.messagingSenderId.trim() : '';
+const resolvedAppId = typeof configJson.appId === 'string' ? configJson.appId.trim() : '';
+const resolvedMeasurementId =
+  typeof configJson.measurementId === 'string' ? configJson.measurementId.trim() : '';
+const resolvedFirestoreDatabaseId =
+  typeof configJson.firestoreDatabaseId === 'string' ? configJson.firestoreDatabaseId.trim() : '';
 
 const firebaseConfig = {
-  apiKey: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_API_KEY) || configJson.apiKey,
-  authDomain: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_AUTH_DOMAIN) || configJson.authDomain,
-  databaseURL: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_DATABASE_URL) || configJson.databaseURL,
-  projectId: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_PROJECT_ID) || configJson.projectId,
-  storageBucket: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_STORAGE_BUCKET) || configJson.storageBucket,
-  messagingSenderId: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_MESSAGING_SENDER_ID) || configJson.messagingSenderId,
-  appId: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_APP_ID) || configJson.appId,
-  measurementId: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_MEASUREMENT_ID) || configJson.measurementId
+  apiKey: resolvedApiKey,
+  authDomain: resolvedAuthDomain,
+  projectId: resolvedProjectId,
+  storageBucket: resolvedStorageBucket,
+  messagingSenderId: resolvedMessagingSenderId,
+  appId: resolvedAppId,
+  ...(resolvedMeasurementId ? { measurementId: resolvedMeasurementId } : {})
 };
 
-// Initialize Firebase App instance safely
+export interface FirebaseConfigDiagnostics {
+  projectId: string;
+  firestoreDatabaseId: string;
+  storageBucket: string;
+  authDomain: string;
+  apiKeyPresent: boolean;
+  ignoredStaleEnvVars: string[];
+}
+
+export function getFirebaseConfigDiagnostics(): FirebaseConfigDiagnostics {
+  const ignoredStaleEnvVars: string[] = [];
+  const envProjectId = readViteEnv('VITE_FIREBASE_PROJECT_ID');
+  const envStorageBucket = readViteEnv('VITE_FIREBASE_STORAGE_BUCKET');
+  const envDatabaseUrl = readViteEnv('VITE_FIREBASE_DATABASE_URL');
+  const envAppId = readViteEnv('VITE_FIREBASE_APP_ID');
+
+  if (envProjectId && envProjectId !== resolvedProjectId) {
+    ignoredStaleEnvVars.push(
+      `VITE_FIREBASE_PROJECT_ID="${envProjectId}" ignored (locked to "${resolvedProjectId}").`
+    );
+  }
+  if (envStorageBucket && envStorageBucket !== resolvedStorageBucket) {
+    ignoredStaleEnvVars.push(
+      `VITE_FIREBASE_STORAGE_BUCKET="${envStorageBucket}" ignored (locked to "${resolvedStorageBucket}").`
+    );
+  }
+  if (envDatabaseUrl) {
+    ignoredStaleEnvVars.push(`VITE_FIREBASE_DATABASE_URL="${envDatabaseUrl}" ignored.`);
+  }
+  if (envAppId && envAppId !== resolvedAppId) {
+    ignoredStaleEnvVars.push(
+      `VITE_FIREBASE_APP_ID="${envAppId}" ignored (locked to "${resolvedAppId}").`
+    );
+  }
+
+  return {
+    projectId: resolvedProjectId,
+    firestoreDatabaseId: resolvedFirestoreDatabaseId || '(default)',
+    storageBucket: resolvedStorageBucket,
+    authDomain: resolvedAuthDomain,
+    apiKeyPresent: Boolean(firebaseConfig.apiKey),
+    ignoredStaleEnvVars
+  };
+}
+
+// Initialize a single Firebase App instance safely (no duplicate initialization)
 export const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
 // Initialize Firebase Auth
@@ -33,9 +103,9 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-// Initialize Cloud Firestore with multi-tab management and long-polling resilience
+// Initialize Cloud Firestore bound explicitly to firestoreDatabaseId from firebase-applet-config.json
 function createFirestore() {
-  const dbId = configJson.firestoreDatabaseId;
+  const dbId = resolvedFirestoreDatabaseId || undefined;
   try {
     const firestoreSettings = {
       localCache: persistentLocalCache({
@@ -53,26 +123,16 @@ function createFirestore() {
 
 export const db = createFirestore();
 
-function normalizeBucketName(rawBucket: unknown, projectId: unknown): string {
-  const bucketStr = typeof rawBucket === 'string' ? rawBucket.trim() : '';
-  if (bucketStr) {
-    return bucketStr.replace(/^gs:\/\//i, '').replace(/\/+$/, '');
-  }
-  const pid = typeof projectId === 'string' ? projectId.trim() : '';
-  return pid ? `${pid}.firebasestorage.app` : '';
-}
-
-const resolvedStorageBucket = normalizeBucketName(
-  firebaseConfig.storageBucket,
-  firebaseConfig.projectId
-);
-
 export function getConfiguredStorageBucket(): string {
   return resolvedStorageBucket || (app.options.storageBucket || '').replace(/^gs:\/\//i, '');
 }
 
 export function getConfiguredProjectId(): string {
   return String(firebaseConfig.projectId || app.options.projectId || '');
+}
+
+export function getConfiguredFirestoreDatabaseId(): string {
+  return resolvedFirestoreDatabaseId || '(default)';
 }
 
 // Initialize Firebase Storage bound explicitly to the configured bucket
@@ -153,11 +213,14 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
 // Connection test helper
 export async function testConnection() {
   try {
-    const { getDoc } = await import('firebase/firestore');
-    await getDoc(doc(db, 'system', 'connection'));
+    await getDocFromServer(doc(db, 'system', 'connection'));
   } catch (error: any) {
     // Gracefully handle background/offline/unavailable states during initial healthcheck
-    console.debug("Firestore connection check notice:", error?.message || error);
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    } else {
+      console.debug('Firestore connection check notice:', error?.message || error);
+    }
   }
 }
 

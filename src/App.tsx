@@ -174,13 +174,28 @@ export default function App() {
     };
   }, []);
 
-  // Update active product reference if products list refreshes
+  // Update active product and cart items when real-time Firestore products refresh
   useEffect(() => {
     if (activeProduct) {
       const updated = products.find(p => p.id === activeProduct.id);
       if (updated) {
         setActiveProduct(updated);
       }
+    }
+    if (products.length > 0) {
+      setCartItems(prev => {
+        if (prev.length === 0) return prev;
+        let changed = false;
+        const synced = prev.map(item => {
+          const live = products.find(p => p.id === item.product.id);
+          if (live && live !== item.product) {
+            changed = true;
+            return { ...item, product: live };
+          }
+          return item;
+        });
+        return changed ? synced : prev;
+      });
     }
   }, [products]);
 
