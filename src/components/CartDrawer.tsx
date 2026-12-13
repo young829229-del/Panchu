@@ -81,12 +81,16 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   key={`${item.product.id}-${item.size}-${idx}`}
                   className="flex gap-4 p-4 border border-stone-200 bg-stone-50 relative group"
                 >
-                  <img
-                    src={item.product.image}
-                    alt={item.product.name}
-                    className="w-20 h-24 object-cover border border-stone-300"
-                    referrerPolicy="no-referrer"
-                  />
+                  {item.product.image ? (
+                    <img
+                      src={item.product.image}
+                      alt={item.product.name}
+                      className="w-20 h-24 object-cover border border-stone-300"
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    <div className="w-20 h-24 bg-stone-200 border border-stone-300 shrink-0" />
+                  )}
 
                   <div className="flex-1 flex flex-col justify-between">
                     <div>

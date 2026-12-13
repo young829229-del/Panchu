@@ -30,13 +30,17 @@ import {
 } from '../../utils/imageOptimizer';
 import {
   resolveProductCategoryTitle,
+  normalizeProductGender,
   formatGenderTypeLabel
 } from '../../utils/storefrontCatalog';
 
-interface PendingOptimizedImage {
+interface GalleryEntry {
   id: string;
-  file: File;
-  result: OptimizedImageResult;
+  kind: 'existing' | 'pending';
+  src: string;
+  alt: string;
+  file?: File;
+  optimized?: OptimizedImageResult;
 }
 
 interface GalleryDisplayItem {
@@ -45,8 +49,6 @@ interface GalleryDisplayItem {
   src: string;
   alt: string;
   isPrimary: boolean;
-  existingIndex?: number;
-  pendingId?: string;
   badgeText?: string;
 }
 
@@ -85,6 +87,11 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
   const [newCustomSizeInput, setNewCustomSizeInput] = useState('');
   const [showAddSizeInput, setShowAddSizeInput] = useState(false);
 
+  const homepageSectionsRef = useRef<HomepageSectionPlacement[]>(homepageSections);
+  useEffect(() => {
+    homepageSectionsRef.current = homepageSections;
+  }, [homepageSections]);
+
   useEffect(() => {
     const unsubSize = subscribeSizes((szs) => {
       if (szs && szs.length > 0) setAvailableSizes(szs);
@@ -112,13 +119,14 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
     return list;
   }, [homepageSections]);
 
+  const parsedInitialGender = normalizeProductGender(initialProduct.gender);
   const initialGender: 'male' | 'female' | 'unisex' =
-    initialProduct.gender === 'male' || initialProduct.gender === 'female' || initialProduct.gender === 'unisex'
-      ? initialProduct.gender
+    parsedInitialGender === 'male' || parsedInitialGender === 'female'
+      ? parsedInitialGender
       : 'unisex';
 
   const initialCategoryTitle = useMemo(
-    () => resolveProductCategoryTitle(initialProduct, homepageSections),
+    () => resolveProductCategoryTitle(initialProduct, homepageSections, isNew),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
@@ -146,6 +154,23 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
     return Array.from(new Set(list));
   }, [initialProduct.image, initialProduct.images]);
 
+  const initialEntries = useMemo<GalleryEntry[]>(() => {
+    return initialExistingImages.map((src, idx) => ({
+      id: `existing-${idx}-${src.slice(0, 16)}`,
+      kind: 'existing',
+      src,
+      alt: `${initialProduct.name || 'Product'} photo ${idx + 1}`
+    }));
+  }, [initialExistingImages, initialProduct.name]);
+
+  const initialPrimaryEntryId = useMemo(() => {
+    if (initialEntries.length === 0) return '';
+    const primaryMatch = initialProduct.image
+      ? initialEntries.find((e) => e.src === initialProduct.image)
+      : undefined;
+    return primaryMatch ? primaryMatch.id : initialEntries[0].id;
+  }, [initialEntries, initialProduct.image]);
+
   const [formData, setFormData] = useState<Partial<Product>>({
     name: initialProduct.name || '',
     price: initialProduct.price ?? 1500,
@@ -153,7 +178,7 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
     originalPrice: initialProduct.originalPrice || initialProduct.MRP || 1800,
     description: initialProduct.description || '',
     category: initialCategoryTitle,
-    categories: [initialCategoryTitle],
+    categories: initialCategoryTitle ? [initialCategoryTitle] : [],
     gender: initialGender,
     mostSelling: Boolean(initialProduct.mostSelling),
     image: initialExistingImages[0] || '',
@@ -166,13 +191,9 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
     productId: initialProduct.productId || initialProduct.id
   });
 
-  const [pendingOptimizedImages, setPendingOptimizedImages] = useState<PendingOptimizedImage[]>([]);
-  const [activePreviewKey, setActivePreviewKey] = useState<string>(
-    initialExistingImages.length > 0 ? `existing-0` : ''
-  );
-  const [primaryKey, setPrimaryKey] = useState<string>(
-    initialExistingImages.length > 0 ? `existing-0` : ''
-  );
+  const [galleryEntries, setGalleryEntries] = useState<GalleryEntry[]>(initialEntries);
+  const [activePreviewKey, setActivePreviewKey] = useState<string>(initialPrimaryEntryId);
+  const [primaryKey, setPrimaryKey] = useState<string>(initialPrimaryEntryId);
   const [uploadMode, setUploadMode] = useState<'add' | 'replace'>('add');
 
   const [isOptimizingImages, setIsOptimizingImages] = useState<boolean>(false);
@@ -187,6 +208,8 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
   const [showDeleteDialog, setShowDeleteDialog] = useState<boolean>(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploadModeRef = useRef<'add' | 'replace'>('add');
+  const replaceTargetKeyRef = useRef<string>('');
   const hasUserEditedRef = useRef<boolean>(false);
 
   useEffect(() => {
@@ -225,6 +248,26 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
     };
   }, [currentEditingId]);
 
+  // Re-resolve category highlight cleanly if live storefront sections finish syncing before user edits
+  useEffect(() => {
+    if (hasUserEditedRef.current || homepageSections.length === 0) return;
+    setFormData((prev) => {
+      const currentMatches = prev.category
+        ? homepageSections.some(
+            (s) => s.title.trim().toLowerCase() === String(prev.category).trim().toLowerCase()
+          )
+        : false;
+      if (currentMatches) return prev;
+      const resolved = resolveProductCategoryTitle(prev, homepageSections, isNew);
+      if (!resolved || resolved === prev.category) return prev;
+      return {
+        ...prev,
+        category: resolved,
+        categories: [resolved]
+      };
+    });
+  }, [homepageSections, isNew]);
+
   // Load authoritative product record directly from its existing Firestore document when editing
   useEffect(() => {
     const targetId = (initialProduct.id || initialProduct.productId || '').trim();
@@ -243,8 +286,10 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
         }
         if (hasUserEditedRef.current) return;
 
-        const freshSections = getHomepageSectionsSync();
-        const freshCategory = resolveProductCategoryTitle(freshDoc, freshSections);
+        const freshSections = homepageSectionsRef.current.length > 0
+          ? homepageSectionsRef.current
+          : getHomepageSectionsSync();
+        const freshCategory = resolveProductCategoryTitle(freshDoc, freshSections, false);
         const freshImages = Array.from(
           new Set(
             (Array.isArray(freshDoc.images) && freshDoc.images.length > 0
@@ -255,25 +300,37 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
             ).filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
           )
         );
-        const freshPrimaryIdx = freshDoc.image ? Math.max(0, freshImages.indexOf(freshDoc.image)) : 0;
-        const freshPrimaryKey = freshImages.length > 0 ? `existing-${freshPrimaryIdx}` : '';
+
+        const freshEntries: GalleryEntry[] = freshImages.map((src, idx) => ({
+          id: `existing-fresh-${idx}-${src.slice(0, 16)}`,
+          kind: 'existing',
+          src,
+          alt: `${freshDoc.name || 'Product'} photo ${idx + 1}`
+        }));
+        const primaryMatch = freshDoc.image
+          ? freshEntries.find((e) => e.src === freshDoc.image)
+          : undefined;
+        const freshPrimaryId = primaryMatch ? primaryMatch.id : freshEntries[0]?.id || '';
+        const parsedFreshGender = normalizeProductGender(freshDoc.gender);
+        const normalizedFreshGender: 'male' | 'female' | 'unisex' =
+          parsedFreshGender === 'male' || parsedFreshGender === 'female'
+            ? parsedFreshGender
+            : 'unisex';
 
         setFormData({
           ...freshDoc,
           id: freshDoc.id,
           productId: freshDoc.id,
           category: freshCategory,
-          categories: [freshCategory],
-          gender:
-            freshDoc.gender === 'male' || freshDoc.gender === 'female' || freshDoc.gender === 'unisex'
-              ? freshDoc.gender
-              : 'unisex',
+          categories: freshCategory ? [freshCategory] : [],
+          gender: normalizedFreshGender,
           mostSelling: Boolean(freshDoc.mostSelling),
           images: freshImages,
-          image: freshImages[freshPrimaryIdx] || freshImages[0] || ''
+          image: primaryMatch ? primaryMatch.src : freshImages[0] || ''
         });
-        setPrimaryKey(freshPrimaryKey);
-        setActivePreviewKey(freshPrimaryKey);
+        setGalleryEntries(freshEntries);
+        setPrimaryKey(freshPrimaryId);
+        setActivePreviewKey(freshPrimaryId);
       })
       .catch(() => {})
       .finally(() => {
@@ -285,45 +342,33 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
     };
   }, [isNew, initialProduct.id, initialProduct.productId]);
 
-  // Build unified gallery items list (existing + pending optimized)
+  // Build unified gallery display items from stable-ID galleryEntries
   const galleryItems: GalleryDisplayItem[] = useMemo(() => {
-    const existingList = (formData.images || []).map((src, idx) => {
-      const key = `existing-${idx}`;
-      return {
-        key,
-        kind: 'existing' as const,
-        src,
-        alt: `${formData.name || 'Product'} photo ${idx + 1}`,
-        isPrimary: primaryKey ? primaryKey === key : idx === 0,
-        existingIndex: idx
-      };
-    });
+    const list: GalleryDisplayItem[] = galleryEntries.map((entry, idx) => ({
+      key: entry.id,
+      kind: entry.kind,
+      src: entry.src,
+      alt: entry.alt || `${formData.name || 'Product'} photo ${idx + 1}`,
+      isPrimary: primaryKey ? primaryKey === entry.id : idx === 0,
+      badgeText:
+        entry.kind === 'pending' && entry.optimized
+          ? `${entry.optimized.mimeType === 'image/webp' ? 'WEBP' : 'JPEG'} · ${Math.ceil(entry.optimized.sizeBytes / 1024)}KB`
+          : undefined
+    }));
 
-    const pendingList = pendingOptimizedImages.map((item, idx) => {
-      const key = `pending-${item.id}`;
-      return {
-        key,
-        kind: 'pending' as const,
-        src: item.result.dataUrl,
-        alt: item.file.name || `Uploaded photo ${idx + 1}`,
-        isPrimary: primaryKey
-          ? primaryKey === key
-          : existingList.length === 0 && idx === 0,
-        pendingId: item.id,
-        badgeText: `${item.result.mimeType === 'image/webp' ? 'WEBP' : 'JPEG'} · ${Math.ceil(item.result.sizeBytes / 1024)}KB`
-      };
-    });
-
-    const combined = [...existingList, ...pendingList];
-    if (combined.length > 0 && !combined.some((g) => g.isPrimary)) {
-      combined[0].isPrimary = true;
+    if (list.length > 0 && !list.some((g) => g.isPrimary)) {
+      list[0].isPrimary = true;
     }
-    return combined;
-  }, [formData.images, formData.name, pendingOptimizedImages, primaryKey]);
+    return list;
+  }, [galleryEntries, formData.name, primaryKey]);
 
   const activePreviewItem = useMemo(() => {
     if (galleryItems.length === 0) return null;
-    return galleryItems.find((g) => g.key === activePreviewKey) || galleryItems.find((g) => g.isPrimary) || galleryItems[0];
+    return (
+      galleryItems.find((g) => g.key === activePreviewKey) ||
+      galleryItems.find((g) => g.isPrimary) ||
+      galleryItems[0]
+    );
   }, [galleryItems, activePreviewKey]);
 
   const totalStock = Object.values(formData.stock || {}).reduce<number>(
@@ -336,19 +381,27 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
       ? Math.round(((formData.MRP - formData.price) / formData.MRP) * 100)
       : 0;
 
-  const existingImagesBytes = (formData.images || []).reduce(
-    (sum, url) => sum + (typeof url === 'string' ? new TextEncoder().encode(url).length + 1 : 0),
-    0
-  );
-  const pendingImagesBytes = pendingOptimizedImages.reduce(
-    (sum, item) => sum + item.result.sizeBytes + 1,
-    0
-  );
+  const existingImagesBytes = galleryEntries
+    .filter((e) => e.kind === 'existing')
+    .reduce((sum, e) => sum + new TextEncoder().encode(e.src).length + 1, 0);
+
+  const pendingImagesBytes = galleryEntries
+    .filter((e) => e.kind === 'pending')
+    .reduce(
+      (sum, e) => sum + (e.optimized ? e.optimized.sizeBytes : new TextEncoder().encode(e.src).length) + 1,
+      0
+    );
+
   const totalImagesBytes = existingImagesBytes + pendingImagesBytes;
 
   const triggerFilePicker = (mode: 'add' | 'replace') => {
+    uploadModeRef.current = mode;
+    replaceTargetKeyRef.current = mode === 'replace' && activePreviewItem ? activePreviewItem.key : '';
     setUploadMode(mode);
-    fileInputRef.current?.click();
+    if (fileInputRef.current) {
+      fileInputRef.current.multiple = mode === 'add';
+      fileInputRef.current.click();
+    }
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -383,31 +436,38 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
 
     if (validFiles.length === 0) return;
 
+    const currentMode = uploadModeRef.current;
+    const replaceTargetId = replaceTargetKeyRef.current;
+
     hasUserEditedRef.current = true;
     setError('');
     setIsOptimizingImages(true);
 
     try {
-      // REPLACE MODE: replace the currently previewed image with the first selected file
-      if (uploadMode === 'replace' && activePreviewItem) {
+      // REPLACE MODE: replace target entry in-place without shifting other keys or primary assignment
+      const targetIndex =
+        currentMode === 'replace'
+          ? galleryEntries.findIndex(
+              (entry) => entry.id === (replaceTargetId || activePreviewItem?.key || '')
+            )
+          : -1;
+
+      if (currentMode === 'replace' && targetIndex >= 0) {
         const replacementFile = validFiles[0];
-        let baseExistingImages = [...(formData.images || [])];
-        let basePending = [...pendingOptimizedImages];
-        const targetWasPrimary = activePreviewItem.isPrimary;
+        const targetEntry = galleryEntries[targetIndex];
+        const targetWasPrimary = primaryKey
+          ? primaryKey === targetEntry.id
+          : targetIndex === 0;
 
-        if (activePreviewItem.kind === 'existing' && typeof activePreviewItem.existingIndex === 'number') {
-          baseExistingImages = baseExistingImages.filter((_, i) => i !== activePreviewItem.existingIndex);
-        } else if (activePreviewItem.kind === 'pending' && activePreviewItem.pendingId) {
-          basePending = basePending.filter((p) => p.id !== activePreviewItem.pendingId);
-        }
+        const remainingBytes = galleryEntries.reduce((sum, entry, idx) => {
+          if (idx === targetIndex) return sum;
+          const sz = entry.optimized
+            ? entry.optimized.sizeBytes
+            : new TextEncoder().encode(entry.src).length;
+          return sum + sz + 1;
+        }, 0);
 
-        const baseExistingBytes = baseExistingImages.reduce(
-          (sum, url) => sum + new TextEncoder().encode(url).length + 1,
-          0
-        );
-        const basePendingBytes = basePending.reduce((sum, p) => sum + p.result.sizeBytes + 1, 0);
-        const remainingBudget = FIRESTORE_SAFE_IMAGE_BUDGET_BYTES - (baseExistingBytes + basePendingBytes);
-
+        const remainingBudget = FIRESTORE_SAFE_IMAGE_BUDGET_BYTES - remainingBytes;
         if (remainingBudget < 75_000) {
           throw new Error(
             `Cannot fit replacement image inside Cloud Firestore's 1 MiB document limit without losing quality. Remove another photo first.`
@@ -416,26 +476,36 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
 
         const perImageTarget = Math.max(75_000, Math.min(580_000, remainingBudget));
         const optimized = await optimizeProductImageForFirestore(replacementFile, perImageTarget);
-        if (baseExistingBytes + basePendingBytes + optimized.sizeBytes + 1 > FIRESTORE_SAFE_IMAGE_BUDGET_BYTES) {
+        if (remainingBytes + optimized.sizeBytes + 1 > FIRESTORE_SAFE_IMAGE_BUDGET_BYTES) {
           throw new Error(
             `Replacement image (${Math.ceil(optimized.sizeBytes / 1024)} KB) exceeds Cloud Firestore's 1 MiB document budget.`
           );
         }
 
-        const newId = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-        const nextPending = [...basePending, { id: newId, file: replacementFile, result: optimized }];
-        const nextKey = `pending-${newId}`;
+        const newId = `pending-${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const newEntry: GalleryEntry = {
+          id: newId,
+          kind: 'pending',
+          src: optimized.dataUrl,
+          alt: replacementFile.name,
+          file: replacementFile,
+          optimized
+        };
 
+        const nextEntries = galleryEntries.map((entry, idx) =>
+          idx === targetIndex ? newEntry : entry
+        );
+        const nextPrimaryId = targetWasPrimary ? newId : primaryKey || nextEntries[0]?.id || '';
+        const nextPrimaryEntry = nextEntries.find((entry) => entry.id === nextPrimaryId) || nextEntries[0];
+
+        setGalleryEntries(nextEntries);
+        setActivePreviewKey(newId);
+        setPrimaryKey(nextPrimaryId);
         setFormData((prev) => ({
           ...prev,
-          images: baseExistingImages,
-          image: baseExistingImages[0] || optimized.dataUrl
+          images: nextEntries.map((entry) => entry.src),
+          image: nextPrimaryEntry?.src || ''
         }));
-        setPendingOptimizedImages(nextPending);
-        setActivePreviewKey(nextKey);
-        if (targetWasPrimary) {
-          setPrimaryKey(nextKey);
-        }
         return;
       }
 
@@ -447,7 +517,7 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
       );
 
       let canFitAppend = remainingForNewBatch >= 75_000 * validFiles.length;
-      const appended: PendingOptimizedImage[] = [];
+      const appended: GalleryEntry[] = [];
 
       if (canFitAppend) {
         try {
@@ -460,9 +530,12 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
             }
             running += optimized.sizeBytes + 1;
             appended.push({
-              id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              id: `pending-${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              kind: 'pending',
+              src: optimized.dataUrl,
+              alt: file.name,
               file,
-              result: optimized
+              optimized
             });
           }
         } catch {
@@ -471,17 +544,30 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
       }
 
       if (canFitAppend && appended.length > 0) {
-        const hadAnyImages = galleryItems.length > 0;
-        const nextFirstKey = `pending-${appended[0].id}`;
-        setPendingOptimizedImages((prev) => [...prev, ...appended]);
-        setActivePreviewKey(nextFirstKey);
-        if (!hadAnyImages) {
-          setPrimaryKey(nextFirstKey);
-        }
+        const nextEntries = [...galleryEntries, ...appended];
+        const nextPrimaryId = primaryKey && nextEntries.some((item) => item.id === primaryKey)
+          ? primaryKey
+          : nextEntries[0].id;
+        const nextPrimaryEntry = nextEntries.find((item) => item.id === nextPrimaryId) || nextEntries[0];
+
+        setGalleryEntries(nextEntries);
+        setActivePreviewKey(appended[0].id);
+        setPrimaryKey(nextPrimaryId);
+        setFormData((prev) => ({
+          ...prev,
+          images: nextEntries.map((item) => item.src),
+          image: nextPrimaryEntry?.src || ''
+        }));
         return;
       }
 
-      const allPendingFiles = [...pendingOptimizedImages.map((p) => p.file), ...validFiles];
+      // Rebalance only pending files while preserving existing images untouched
+      const existingEntries = galleryEntries.filter((entry) => entry.kind === 'existing');
+      const existingPendingFiles = galleryEntries
+        .filter((entry) => entry.kind === 'pending' && entry.file)
+        .map((entry) => entry.file!);
+      const allPendingFiles = [...existingPendingFiles, ...validFiles];
+
       const totalAvailableForPending = FIRESTORE_SAFE_IMAGE_BUDGET_BYTES - existingImagesBytes;
       if (totalAvailableForPending < 75_000 * allPendingFiles.length) {
         throw new Error(
@@ -494,7 +580,7 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
         Math.min(580_000, Math.floor(totalAvailableForPending / allPendingFiles.length))
       );
 
-      const rebalanced: PendingOptimizedImage[] = [];
+      const rebalancedPending: GalleryEntry[] = [];
       let runningBytes = existingImagesBytes;
 
       for (const file of allPendingFiles) {
@@ -505,21 +591,33 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
           );
         }
         runningBytes += optimized.sizeBytes + 1;
-        rebalanced.push({
-          id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        rebalancedPending.push({
+          id: `pending-${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          kind: 'pending',
+          src: optimized.dataUrl,
+          alt: file.name,
           file,
-          result: optimized
+          optimized
         });
       }
 
-      setPendingOptimizedImages(rebalanced);
-      if (rebalanced.length > 0) {
-        const lastKey = `pending-${rebalanced[rebalanced.length - 1].id}`;
-        setActivePreviewKey(lastKey);
-        if ((formData.images || []).length === 0) {
-          setPrimaryKey(`pending-${rebalanced[0].id}`);
-        }
+      const nextEntries = [...existingEntries, ...rebalancedPending];
+      const nextPrimaryId =
+        primaryKey && nextEntries.some((item) => item.id === primaryKey)
+          ? primaryKey
+          : nextEntries[0]?.id || '';
+      const nextPrimaryEntry = nextEntries.find((item) => item.id === nextPrimaryId) || nextEntries[0];
+
+      setGalleryEntries(nextEntries);
+      if (rebalancedPending.length > 0) {
+        setActivePreviewKey(rebalancedPending[rebalancedPending.length - 1].id);
       }
+      setPrimaryKey(nextPrimaryId);
+      setFormData((prev) => ({
+        ...prev,
+        images: nextEntries.map((item) => item.src),
+        image: nextPrimaryEntry?.src || ''
+      }));
     } catch (optErr: any) {
       setError(optErr?.message || 'Failed to optimize selected product image.');
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -530,76 +628,67 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
 
   const handleRemoveGalleryItem = (itemToRemove: GalleryDisplayItem) => {
     hasUserEditedRef.current = true;
-    const remaining = galleryItems.filter((item) => item.key !== itemToRemove.key);
+    const nextEntries = galleryEntries.filter((entry) => entry.id !== itemToRemove.key);
+    const nextPrimaryId =
+      primaryKey === itemToRemove.key || !nextEntries.some((e) => e.id === primaryKey)
+        ? nextEntries[0]?.id || ''
+        : primaryKey;
+    const nextPreviewId =
+      activePreviewKey === itemToRemove.key || !nextEntries.some((e) => e.id === activePreviewKey)
+        ? nextEntries[0]?.id || ''
+        : activePreviewKey;
+    const nextPrimaryEntry = nextEntries.find((e) => e.id === nextPrimaryId) || nextEntries[0];
 
-    if (itemToRemove.kind === 'existing' && typeof itemToRemove.existingIndex === 'number') {
-      const updatedExisting = (formData.images || []).filter((_, idx) => idx !== itemToRemove.existingIndex);
-      setFormData((prev) => ({
-        ...prev,
-        images: updatedExisting,
-        image: updatedExisting[0] || ''
-      }));
-      // Re-index existing primary/preview keys cleanly
-      if (itemToRemove.isPrimary) {
-        setPrimaryKey(remaining[0] ? (remaining[0].kind === 'existing' ? 'existing-0' : remaining[0].key) : '');
-      } else if (primaryKey.startsWith('existing-')) {
-        const oldPrimaryIdx = parseInt(primaryKey.replace('existing-', ''), 10);
-        if (oldPrimaryIdx > itemToRemove.existingIndex) {
-          setPrimaryKey(`existing-${oldPrimaryIdx - 1}`);
-        }
-      }
-      if (activePreviewKey === itemToRemove.key) {
-        setActivePreviewKey(remaining[0] ? (remaining[0].kind === 'existing' ? 'existing-0' : remaining[0].key) : '');
-      } else if (activePreviewKey.startsWith('existing-')) {
-        const oldPreviewIdx = parseInt(activePreviewKey.replace('existing-', ''), 10);
-        if (oldPreviewIdx > itemToRemove.existingIndex) {
-          setActivePreviewKey(`existing-${oldPreviewIdx - 1}`);
-        }
-      }
-    } else if (itemToRemove.kind === 'pending' && itemToRemove.pendingId) {
-      setPendingOptimizedImages((prev) => prev.filter((p) => p.id !== itemToRemove.pendingId));
-      if (itemToRemove.isPrimary) {
-        setPrimaryKey(remaining[0]?.key || '');
-      }
-      if (activePreviewKey === itemToRemove.key) {
-        setActivePreviewKey(remaining[0]?.key || '');
-      }
-    }
+    setGalleryEntries(nextEntries);
+    setPrimaryKey(nextPrimaryId);
+    setActivePreviewKey(nextPreviewId);
+    setFormData((prev) => ({
+      ...prev,
+      images: nextEntries.map((entry) => entry.src),
+      image: nextPrimaryEntry?.src || ''
+    }));
   };
 
   const handleSetActiveAsPrimary = () => {
     if (!activePreviewItem) return;
     hasUserEditedRef.current = true;
     setPrimaryKey(activePreviewItem.key);
+    setFormData((prev) => ({
+      ...prev,
+      image: activePreviewItem.src
+    }));
   };
 
   const handleStockChange = (size: string, val: number) => {
     hasUserEditedRef.current = true;
-    const currentStock = { ...(formData.stock || {}) };
-    currentStock[size] = Math.max(0, val);
-    setFormData({
-      ...formData,
-      stock: currentStock,
-      inStock: Object.values(currentStock).some((n) => Number(n) > 0)
+    const cleanVal = Number.isFinite(val) ? Math.max(0, val) : 0;
+    setFormData((prev) => {
+      const currentStock = { ...(prev.stock || {}) };
+      currentStock[size] = cleanVal;
+      return {
+        ...prev,
+        stock: currentStock,
+        inStock: Object.values(currentStock).some((n) => Number(n) > 0)
+      };
     });
   };
 
   const handleAddSizeToProduct = (sizeToAdd: string) => {
-    const currentSizes = formData.sizes || [];
-    if (currentSizes.includes(sizeToAdd)) return;
-
     hasUserEditedRef.current = true;
-    const updatedSizes = [...currentSizes, sizeToAdd];
-    const updatedStock = { ...(formData.stock || {}) };
-    if (typeof updatedStock[sizeToAdd] !== 'number') {
-      updatedStock[sizeToAdd] = 0;
-    }
-
-    setFormData({
-      ...formData,
-      sizes: updatedSizes,
-      stock: updatedStock,
-      inStock: Object.values(updatedStock).some((q) => Number(q) > 0)
+    setFormData((prev) => {
+      const currentSizes = prev.sizes || [];
+      if (currentSizes.includes(sizeToAdd)) return prev;
+      const updatedSizes = [...currentSizes, sizeToAdd];
+      const updatedStock = { ...(prev.stock || {}) };
+      if (typeof updatedStock[sizeToAdd] !== 'number') {
+        updatedStock[sizeToAdd] = 0;
+      }
+      return {
+        ...prev,
+        sizes: updatedSizes,
+        stock: updatedStock,
+        inStock: Object.values(updatedStock).some((q) => Number(q) > 0)
+      };
     });
   };
 
@@ -612,15 +701,18 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
     }
 
     hasUserEditedRef.current = true;
-    const updatedSizes = currentSizes.filter((s) => s !== sizeToRemove);
-    const updatedStock = { ...(formData.stock || {}) };
-    delete updatedStock[sizeToRemove];
-
-    setFormData({
-      ...formData,
-      sizes: updatedSizes,
-      stock: updatedStock,
-      inStock: Object.values(updatedStock).some((q) => Number(q) > 0)
+    setFormData((prev) => {
+      const prevSizes = prev.sizes || [];
+      if (prevSizes.length <= 1) return prev;
+      const updatedSizes = prevSizes.filter((s) => s !== sizeToRemove);
+      const updatedStock = { ...(prev.stock || {}) };
+      delete updatedStock[sizeToRemove];
+      return {
+        ...prev,
+        sizes: updatedSizes,
+        stock: updatedStock,
+        inStock: Object.values(updatedStock).some((q) => Number(q) > 0)
+      };
     });
   };
 
@@ -636,10 +728,24 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
     setShowAddSizeInput(false);
   };
 
-  const handleToggleMostSelling = () => {
+  const handleToggleMostSelling = async () => {
     const currentlyOn = Boolean(formData.mostSelling);
     if (!currentlyOn) {
-      if (otherMostSellingProduct) {
+      let existingOther = otherMostSellingProduct;
+      if (!existingOther) {
+        try {
+          existingOther = await getCurrentMostSellingProductFromFirestore(
+            currentEditingId || undefined
+          );
+          if (existingOther) {
+            setFetchedOtherMostSelling(existingOther);
+          }
+        } catch {
+          // Ignore transient lookup error
+        }
+      }
+
+      if (existingOther) {
         setShowMostSellingDialog(true);
       } else {
         hasUserEditedRef.current = true;
@@ -665,7 +771,7 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
-    if (!formData.price || formData.price <= 0) {
+    if (!formData.price || !Number.isFinite(formData.price) || formData.price <= 0) {
       setError('Please provide a valid selling price greater than 0.');
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
@@ -687,11 +793,12 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
         ? [primaryItem.src, ...galleryItems.filter((g) => g.key !== primaryItem.key).map((g) => g.src)]
         : [];
       const primaryImage = orderedGalleryUrls[0] || '';
-      const selectedCategory = formData.category || storefrontCategories[0]?.title || 'Best Sellers';
+      const resolvedCategory =
+        String(formData.category || '').trim() ||
+        (isNew ? storefrontCategories[0]?.title || 'Best Sellers' : '');
+      const parsedGender = normalizeProductGender(formData.gender);
       const selectedGender: 'male' | 'female' | 'unisex' =
-        formData.gender === 'male' || formData.gender === 'female' || formData.gender === 'unisex'
-          ? formData.gender
-          : 'unisex';
+        parsedGender === 'male' || parsedGender === 'female' ? parsedGender : 'unisex';
 
       const dataToSave: Partial<Product> = {
         ...formData,
@@ -700,8 +807,8 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
         name: formData.name.trim(),
         gender: selectedGender,
         typeLabel: formatGenderTypeLabel(selectedGender),
-        category: selectedCategory,
-        categories: [selectedCategory],
+        category: resolvedCategory,
+        categories: resolvedCategory ? [resolvedCategory] : [],
         mostSelling: Boolean(formData.mostSelling),
         image: primaryImage,
         images: orderedGalleryUrls,
@@ -724,12 +831,13 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
     }
   };
 
+  const parsedActiveGender = normalizeProductGender(formData.gender);
   const activeGender: 'male' | 'female' | 'unisex' =
-    formData.gender === 'male' || formData.gender === 'female' || formData.gender === 'unisex'
-      ? formData.gender
+    parsedActiveGender === 'male' || parsedActiveGender === 'female'
+      ? parsedActiveGender
       : 'unisex';
 
-  const selectedCategory = formData.category || storefrontCategories[0]?.title || 'Best Sellers';
+  const selectedCategory = String(formData.category || '').trim();
   const quickAddSizes = availableSizes.filter((sz) => !(formData.sizes || []).includes(sz));
 
   return (
@@ -1001,7 +1109,8 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
               value={formData.name || ''}
               onChange={(e) => {
                 hasUserEditedRef.current = true;
-                setFormData({ ...formData, name: e.target.value });
+                const val = e.target.value;
+                setFormData((prev) => ({ ...prev, name: val }));
               }}
               placeholder="e.g. PANCHU SIGNATURE FULL SLEEVE"
               className="w-full rounded-lg border border-[#E2E2E2] bg-white px-3 py-2 text-sm text-[#1A1C1C] placeholder:text-[#5D5F5F] focus:outline-none focus:border-black focus:ring-1 focus:ring-black"
@@ -1037,7 +1146,11 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
                   aria-pressed={isSelected}
                   onClick={() => {
                     hasUserEditedRef.current = true;
-                    setFormData({ ...formData, gender: opt.value });
+                    setFormData((prev) => ({
+                      ...prev,
+                      gender: opt.value,
+                      typeLabel: formatGenderTypeLabel(opt.value)
+                    }));
                   }}
                   className={`flex items-center justify-center px-3 py-2.5 rounded-lg border text-sm font-semibold transition-colors cursor-pointer ${
                     isSelected
@@ -1082,11 +1195,11 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
                   aria-pressed={isSelected}
                   onClick={() => {
                     hasUserEditedRef.current = true;
-                    setFormData({
-                      ...formData,
+                    setFormData((prev) => ({
+                      ...prev,
                       category: cat.title,
                       categories: [cat.title]
-                    });
+                    }));
                   }}
                   className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg border text-left text-xs font-semibold transition-colors cursor-pointer ${
                     isSelected
@@ -1174,7 +1287,8 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
               value={formData.description || ''}
               onChange={(e) => {
                 hasUserEditedRef.current = true;
-                setFormData({ ...formData, description: e.target.value });
+                const val = e.target.value;
+                setFormData((prev) => ({ ...prev, description: val }));
               }}
               placeholder="Describe the fabric weight, silhouette, finish, and styling notes..."
               className="w-full rounded-lg border border-[#E2E2E2] bg-white px-3 py-2 text-sm text-[#1A1C1C] placeholder:text-[#5D5F5F] focus:outline-none focus:border-black focus:ring-1 focus:ring-black leading-relaxed"
@@ -1215,7 +1329,12 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
                   value={formData.price || ''}
                   onChange={(e) => {
                     hasUserEditedRef.current = true;
-                    setFormData({ ...formData, price: Number(e.target.value) });
+                    const raw = e.target.value;
+                    const num = raw === '' ? 0 : Number(raw);
+                    setFormData((prev) => ({
+                      ...prev,
+                      price: Number.isFinite(num) ? num : 0
+                    }));
                   }}
                   placeholder="1500"
                   className="w-full rounded-lg border border-[#E2E2E2] bg-white pl-10 pr-3 py-2 text-sm tabular-nums text-[#1A1C1C] focus:outline-none focus:border-black focus:ring-1 focus:ring-black"
@@ -1237,12 +1356,14 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
                   value={formData.MRP || formData.originalPrice || ''}
                   onChange={(e) => {
                     hasUserEditedRef.current = true;
-                    const val = Number(e.target.value);
-                    setFormData({
-                      ...formData,
+                    const raw = e.target.value;
+                    const num = raw === '' ? 0 : Number(raw);
+                    const val = Number.isFinite(num) ? num : 0;
+                    setFormData((prev) => ({
+                      ...prev,
                       MRP: val,
                       originalPrice: val
-                    });
+                    }));
                   }}
                   placeholder="1800"
                   className="w-full rounded-lg border border-[#E2E2E2] bg-white pl-10 pr-3 py-2 text-sm tabular-nums text-[#1A1C1C] focus:outline-none focus:border-black focus:ring-1 focus:ring-black"
@@ -1391,7 +1512,7 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
               aria-labelledby="section-visibility-heading"
               onClick={() => {
                 hasUserEditedRef.current = true;
-                setFormData({ ...formData, active: formData.active === false });
+                setFormData((prev) => ({ ...prev, active: prev.active === false }));
               }}
               className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
                 formData.active !== false ? 'bg-[#0F7B43]' : 'bg-[#E2E2E2]'
@@ -1510,7 +1631,12 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
                 type="button"
                 onClick={async () => {
                   setShowDeleteDialog(false);
-                  await onDelete(formData.id!, formData.name || 'Product');
+                  try {
+                    await onDelete(formData.id!, formData.name || 'Product');
+                  } catch (delErr: any) {
+                    setError(delErr?.message || 'Failed to delete product from Firestore.');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }
                 }}
                 className="px-4 py-2.5 rounded-lg bg-[#BA1A1A] text-white hover:opacity-90 text-sm font-semibold cursor-pointer"
               >

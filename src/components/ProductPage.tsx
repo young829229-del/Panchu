@@ -152,19 +152,39 @@ export const ProductPage: React.FC<ProductPageProps> = ({
       typeof window !== 'undefined' &&
       (window.location.pathname.startsWith('/product/') ||
         new URLSearchParams(window.location.search).has('product'));
-    if (!hasUrlProduct && defaultFeaturedProduct) {
-      setSelectedProduct((prev) => {
-        const isDifferentProduct = prev?.id !== defaultFeaturedProduct.id;
-        if (isDifferentProduct) {
-          setActiveImageIndex(0);
-          setSelectedSize(defaultFeaturedProduct.sizes?.[0] || 'M');
-          setQuantity(1);
-          setIsAdded(false);
+
+    if (hasUrlProduct && typeof window !== 'undefined') {
+      const path = window.location.pathname;
+      const urlId = path.startsWith('/product/')
+        ? decodeURIComponent(path.replace('/product/', '').trim())
+        : new URLSearchParams(window.location.search).get('product') || '';
+      if (urlId) {
+        const match = currentAllProducts.find(
+          (p) => p.id === urlId || p.id.toLowerCase() === urlId.toLowerCase()
+        );
+        if (match) {
+          setSelectedProduct(match);
+          return;
         }
-        return defaultFeaturedProduct;
-      });
+      }
     }
-  }, [defaultFeaturedProduct]);
+
+    if (defaultFeaturedProduct) {
+      setSelectedProduct(defaultFeaturedProduct);
+    }
+  }, [defaultFeaturedProduct, currentAllProducts]);
+
+  // Keep image index, size, and quantity aligned with the current selectedProduct
+  useEffect(() => {
+    setActiveImageIndex(0);
+    setQuantity(1);
+    setIsAdded(false);
+    setSelectedSize((prevSize) => {
+      const sizes = selectedProduct?.sizes || [];
+      if (sizes.length === 0) return 'M';
+      return sizes.includes(prevSize) ? prevSize : sizes[0];
+    });
+  }, [selectedProduct.id]);
 
   // Gallery Images array
   const galleryImages = useMemo(() => {

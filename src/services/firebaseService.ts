@@ -64,7 +64,8 @@ import {
   FIRESTORE_SAFE_IMAGE_BUDGET_BYTES
 } from '../utils/imageOptimizer';
 import {
-  resolveStorefrontSectionId,
+  resolveSectionIdForCategory,
+  normalizeProductGender,
   formatGenderTypeLabel
 } from '../utils/storefrontCatalog';
 import { ALL_PRODUCTS } from '../data/products';
@@ -330,10 +331,16 @@ function cleanPaymentMethods(methods?: any[]): string[] {
   return unique.length > 0 ? unique : ['eSewa', 'Bank Transfer', 'Cash on Delivery (COD)'];
 }
 
+let memoryCanonicalPaymentSettings: PaymentSettings | null = null;
+let memoryCanonicalBanners: { male: string; female: string } | null = null;
+let memoryCanonicalProducts: Product[] | null = null;
+const MAX_LOCALSTORAGE_CACHE_CHARS = 250_000;
+
 /**
- * Returns the currently confirmed Payment Settings synchronously from canonical cache.
+ * Returns the currently confirmed Payment Settings synchronously from memory or canonical cache.
  */
 export function getCanonicalPaymentSettingsSync(): PaymentSettings {
+  if (memoryCanonicalPaymentSettings) return memoryCanonicalPaymentSettings;
   if (typeof window === 'undefined') return DEFAULT_PAYMENT_SETTINGS;
   try {
     const saved = localStorage.getItem(CANONICAL_PAYMENT_SETTINGS_KEY);
@@ -361,10 +368,30 @@ export function getCanonicalPaymentSettingsSync(): PaymentSettings {
 }
 
 export function setCanonicalPaymentSettingsSync(settings: PaymentSettings): void {
+  memoryCanonicalPaymentSettings = settings;
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(CANONICAL_PAYMENT_SETTINGS_KEY, JSON.stringify(settings));
+    const stripLargeDataUrl = (val: string | null | undefined) =>
+      typeof val === 'string' && val.startsWith('data:image/') && val.length > 50_000 ? null : val || null;
+    const serialized = JSON.stringify(settings);
+    if (serialized.length <= MAX_LOCALSTORAGE_CACHE_CHARS) {
+      localStorage.setItem(CANONICAL_PAYMENT_SETTINGS_KEY, serialized);
+    } else {
+      localStorage.setItem(
+        CANONICAL_PAYMENT_SETTINGS_KEY,
+        JSON.stringify({
+          ...settings,
+          qrImageUrl: stripLargeDataUrl(settings.qrImageUrl),
+          esewaQrImageUrl: stripLargeDataUrl(settings.esewaQrImageUrl),
+          bankQrImageUrl: stripLargeDataUrl(settings.bankQrImageUrl),
+          codQrImageUrl: stripLargeDataUrl(settings.codQrImageUrl)
+        })
+      );
+    }
   } catch (e) {
+    try {
+      localStorage.removeItem(CANONICAL_PAYMENT_SETTINGS_KEY);
+    } catch {}
     console.debug('Error saving canonical payment settings:', e);
   }
 }
@@ -374,6 +401,7 @@ export function setCanonicalPaymentSettingsSync(settings: PaymentSettings): void
  * Eliminates initial render flicker or hardcoded fallback flash during hydration/refresh.
  */
 export function getCanonicalBannersSync(): { male: string; female: string } {
+  if (memoryCanonicalBanners) return memoryCanonicalBanners;
   if (typeof window === 'undefined') {
     return { male: APPROVED_MALE_BANNER_URL, female: APPROVED_FEMALE_BANNER_URL };
   }
@@ -402,18 +430,30 @@ export function getCanonicalBannersSync(): { male: string; female: string } {
 }
 
 export function setCanonicalBannersSync(banners: { male: string; female: string }): void {
+  memoryCanonicalBanners = banners;
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(CANONICAL_BANNERS_KEY, JSON.stringify(banners));
+    const serialized = JSON.stringify(banners);
+    if (serialized.length <= MAX_LOCALSTORAGE_CACHE_CHARS) {
+      localStorage.setItem(CANONICAL_BANNERS_KEY, serialized);
+    } else {
+      localStorage.removeItem(CANONICAL_BANNERS_KEY);
+    }
   } catch (e) {
+    try {
+      localStorage.removeItem(CANONICAL_BANNERS_KEY);
+    } catch {}
     console.debug('Error writing canonical banners cache:', e);
   }
 }
 
 /**
- * Returns the currently confirmed products list synchronously from canonical cache.
+ * Returns the currently confirmed products list synchronously from memory or canonical cache.
  */
 export function getCanonicalProductsSync(): Product[] {
+  if (memoryCanonicalProducts && memoryCanonicalProducts.length > 0) {
+    return memoryCanonicalProducts;
+  }
   if (typeof window === 'undefined') return ALL_PRODUCTS;
   try {
     const saved = localStorage.getItem(CANONICAL_PRODUCTS_KEY);
@@ -430,10 +470,20 @@ export function getCanonicalProductsSync(): Product[] {
 }
 
 export function setCanonicalProductsSync(products: Product[]): void {
+  memoryCanonicalProducts = products;
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(CANONICAL_PRODUCTS_KEY, JSON.stringify(products));
+    const serialized = JSON.stringify(products);
+    if (serialized.length <= MAX_LOCALSTORAGE_CACHE_CHARS) {
+      localStorage.setItem(CANONICAL_PRODUCTS_KEY, serialized);
+    } else {
+      // Never fill browser localStorage quota with multi-megabyte Firestore base64 product images
+      localStorage.removeItem(CANONICAL_PRODUCTS_KEY);
+    }
   } catch (e) {
+    try {
+      localStorage.removeItem(CANONICAL_PRODUCTS_KEY);
+    } catch {}
     console.debug('Error writing canonical products cache:', e);
   }
 }
@@ -497,6 +547,10 @@ export function mapFirestoreDataToProduct(id: string, data: Record<string, any>)
 
   const resolvedMainImage = data.image || resolvedImages[0] || '';
 
+  const normalizedGender = normalizeProductGender(data.gender);
+  const resolvedGender: 'male' | 'female' | 'unisex' =
+    normalizedGender === 'male' || normalizedGender === 'female' ? normalizedGender : 'unisex';
+
   return {
     id,
     productId: id,
@@ -510,11 +564,11 @@ export function mapFirestoreDataToProduct(id: string, data: Record<string, any>)
     details: Array.isArray(data.details) ? data.details : [],
     composition: data.composition || '',
     color: data.color || '',
-    category: data.category || rawCategories[0] || 'Tees',
+    category: data.category || rawCategories[0] || '',
     categories: rawCategories,
     typeLabel,
     collection: data.collection || 'General',
-    gender: data.gender || 'unisex',
+    gender: resolvedGender,
     image: resolvedMainImage,
     images: resolvedImages,
     additionalImages: resolvedAdditionalImages,
@@ -602,7 +656,7 @@ export function subscribeProducts(
 
           products.push(mapFirestoreDataToProduct(docSnap.id, data));
         });
-        if (products.length > 0) {
+        if (!includeInactive && products.length > 0) {
           setCanonicalProductsSync(products);
         }
         callback(products);
@@ -1686,12 +1740,14 @@ export async function saveProductToFirestore(
         ? [String(productData.category).trim()]
         : [];
 
-    const primaryCategory = categoriesList[0] || productData.category || 'Best Sellers';
-    const normalizedGender =
-      productData.gender === 'male' || productData.gender === 'female' || productData.gender === 'unisex'
-        ? productData.gender
-        : 'unisex';
-    const typeLabel = productData.typeLabel?.trim() || formatGenderTypeLabel(normalizedGender);
+    const primaryCategory =
+      categoriesList[0] ||
+      String(productData.category || '').trim() ||
+      (isCreating ? 'Best Sellers' : String(existingData?.category || '').trim());
+    const parsedGender = normalizeProductGender(productData.gender);
+    const normalizedGender: 'male' | 'female' | 'unisex' =
+      parsedGender === 'male' || parsedGender === 'female' ? parsedGender : 'unisex';
+    const typeLabel = formatGenderTypeLabel(normalizedGender);
 
     // Safely preserve legacy subtitle/collection fields if existing product already has them
     const preservedSubtitle =
@@ -1783,8 +1839,7 @@ export async function saveProductToFirestore(
     }
 
     // Synchronize homepage section placement when product category maps to an existing storefront section
-    const targetSectionId = resolveStorefrontSectionId(primaryCategory);
-    if (targetSectionId) {
+    if (primaryCategory) {
       try {
         const sectionsRef = doc(db, 'settings', 'homepage_sections');
         const sectionsSnap = await getDoc(sectionsRef);
@@ -1793,8 +1848,11 @@ export async function saveProductToFirestore(
             ? sectionsSnap.data()!.sections
             : DEFAULT_HOMEPAGE_SECTIONS;
 
-        const hasTargetSection = currentSections.some((sec) => sec.id === targetSectionId);
-        if (hasTargetSection) {
+        const targetSectionId = resolveSectionIdForCategory(primaryCategory, currentSections);
+        const hasTargetSection = Boolean(
+          targetSectionId && currentSections.some((sec) => sec.id === targetSectionId)
+        );
+        if (targetSectionId && hasTargetSection) {
           let changed = false;
           const nextSections = currentSections.map((sec) => {
             const ids = Array.isArray(sec.productIds) ? [...sec.productIds] : [];

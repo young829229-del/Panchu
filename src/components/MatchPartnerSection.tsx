@@ -27,7 +27,7 @@ export const MatchPartnerSection: React.FC<MatchPartnerSectionProps> = ({
   const activeGender = gender === 'female' ? 'female' : 'male';
 
   const partnerItems = useMemo<PartnerPair[]>(() => {
-    if (resolvedProducts !== undefined) {
+    if (resolvedProducts && resolvedProducts.length > 0) {
       return resolvedProducts.map((p, idx) => ({
         id: `partner-placed-${p.id}-${idx}`,
         title: p.name,
@@ -42,7 +42,11 @@ export const MatchPartnerSection: React.FC<MatchPartnerSectionProps> = ({
     if (productIds && productIds.length > 0) {
       const catalog = products && products.length > 0 ? products : ALL_PRODUCTS;
       const resolved = productIds
-        .map((id) => catalog.find((p) => p.id === id || p.productId === id))
+        .map(
+          (id) =>
+            catalog.find((p) => p.id === id || p.productId === id) ||
+            ALL_PRODUCTS.find((p) => p.id === id || p.productId === id)
+        )
         .filter((p): p is Product => Boolean(p) && isProductVisibleForGender(p, activeGender));
 
       if (resolved.length > 0) {
@@ -56,7 +60,10 @@ export const MatchPartnerSection: React.FC<MatchPartnerSectionProps> = ({
           productRef: p
         }));
       }
-      if (products && products.length > 0) return [];
+    }
+
+    if (resolvedProducts !== undefined && (!productIds || productIds.length === 0)) {
+      return [];
     }
 
     return getMatchPartnerItems(activeGender).filter((item) =>

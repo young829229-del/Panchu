@@ -134,11 +134,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState<boolean>(false);
 
-  // Product Modal State
+  // Product Editor State
   const [editingProduct, setEditingProduct] = useState<Partial<Product> | null>(null);
-  const [isProductModalOpen, setIsProductModalOpen] = useState<boolean>(false);
-  const [newImageFiles, setNewImageFiles] = useState<File[]>([]);
-  const [imagePreviewUrls, setImagePreviewUrls] = useState<string[]>([]);
   const [isSavingProduct, setIsSavingProduct] = useState<boolean>(false);
   const [productSaveError, setProductSaveError] = useState<string>('');
   const [productFeedback, setProductFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -373,8 +370,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleOpenProductModal = (product?: Product) => {
     setProductSaveError('');
     setProductFeedback(null);
-    setNewImageFiles([]);
-    setImagePreviewUrls([]);
     if (product) {
       setEditingProduct({ ...product });
     } else {
@@ -396,42 +391,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         inStock: true
       });
     }
-    setIsProductModalOpen(true);
-  };
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      const files = Array.from(e.target.files);
-      setNewImageFiles((prev) => [...prev, ...files]);
-      const previews = files.map((file) => URL.createObjectURL(file as Blob));
-      setImagePreviewUrls((prev) => [...prev, ...previews]);
-    }
-  };
-
-  const handleSaveProduct = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSavingProduct) return;
-    if (!editingProduct?.name?.trim()) {
-      setProductSaveError('Product title is required');
-      return;
-    }
-    const isNew = !editingProduct.id && !editingProduct.productId;
-    setIsSavingProduct(true);
-    try {
-      const savedId = await saveProductToFirestore(editingProduct, newImageFiles, { isNew });
-      setIsProductModalOpen(false);
-      setEditingProduct(null);
-      setProductFeedback({
-        type: 'success',
-        message: isNew
-          ? `Created "${editingProduct.name}" (ID: ${savedId}) in Firestore.`
-          : `Saved changes to "${editingProduct.name}" (ID: ${savedId}).`
-      });
-    } catch (err: any) {
-      setProductSaveError(err.message || 'Failed to save product');
-    } finally {
-      setIsSavingProduct(false);
-    }
   };
 
   const handleDeleteProduct = async (productId: string, name: string, skipConfirm: boolean = false) => {
@@ -448,6 +407,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           type: 'error',
           message: err?.message || `Failed to delete "${name}".`
         });
+        if (skipConfirm) {
+          throw err;
+        }
       }
     }
   };
@@ -885,6 +847,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const isCreatingProduct = !editingProduct.id && !editingProduct.productId;
     return (
       <ProductEditorView
+        key={editingProduct.id || editingProduct.productId || 'new-product'}
         product={editingProduct}
         isNew={isCreatingProduct}
         products={products}
@@ -1118,6 +1081,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                           <div className="mt-4 pt-3 border-t border-stone-100 flex items-center justify-between gap-2">
                             <button
+                              type="button"
                               onClick={() => handleOpenProductModal(product)}
                               className="flex-1 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-medium transition-colors cursor-pointer flex items-center justify-center gap-1.5"
                             >
@@ -1125,6 +1089,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <span>Edit</span>
                             </button>
                             <button
+                              type="button"
                               onClick={() => handleDeleteProduct(product.id, product.name)}
                               className="p-1.5 rounded-xl border border-stone-200 text-stone-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
                               title="Delete"

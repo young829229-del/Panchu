@@ -34,6 +34,42 @@ import { getFeaturedHeroProduct } from './utils/storefrontCatalog';
 
 const CART_STORAGE_KEY = 'panchu_cart_items';
 
+const BULKY_CACHE_KEYS = [
+  'panchu_canonical_products',
+  'panchu_canonical_banners',
+  'panchu_canonical_payment_settings'
+];
+
+function compactCartItemsForStorage(items: CartItem[], stripBase64Images: boolean = true): CartItem[] {
+  return items.map((item) => {
+    const p = item.product;
+    const rawImg = typeof p?.image === 'string' ? p.image : '';
+    const keepImg =
+      rawImg && (!stripBase64Images || !rawImg.startsWith('data:image/')) ? rawImg : '';
+
+    return {
+      size: item.size,
+      quantity: item.quantity,
+      product: {
+        id: p.id,
+        productId: p.productId || p.id,
+        name: p.name,
+        price: p.price,
+        MRP: p.MRP,
+        originalPrice: p.originalPrice,
+        priceDisplay: p.priceDisplay,
+        description: '',
+        category: p.category,
+        gender: p.gender,
+        typeLabel: p.typeLabel,
+        image: keepImg,
+        sizes: p.sizes,
+        inStock: p.inStock
+      }
+    };
+  });
+}
+
 // Helper to extract product ID from pathname or hash URL
 function getProductIdFromUrl(): string | null {
   if (typeof window === 'undefined') return null;
@@ -188,7 +224,9 @@ export default function App() {
         if (prev.length === 0) return prev;
         let changed = false;
         const synced = prev.map(item => {
-          const live = products.find(p => p.id === item.product.id);
+          const live = products.find(
+            p => p.id === item.product.id || p.productId === item.product.id
+          );
           if (live && live !== item.product) {
             changed = true;
             return { ...item, product: live };
@@ -267,12 +305,18 @@ export default function App() {
     }
   }, [activeProduct, products, banners]);
 
-  // Sync cart items to localStorage on change
+  // Sync cart items to localStorage cleanly without exceeding quota with large base64 image payloads
   useEffect(() => {
+    const payload = JSON.stringify(compactCartItemsForStorage(cartItems, true));
     try {
-      localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cartItems));
-    } catch (e) {
-      console.error('Failed to save cart to localStorage', e);
+      localStorage.setItem(CART_STORAGE_KEY, payload);
+    } catch {
+      try {
+        BULKY_CACHE_KEYS.forEach((key) => localStorage.removeItem(key));
+        localStorage.setItem(CART_STORAGE_KEY, payload);
+      } catch (retryErr) {
+        console.warn('Could not persist cart to localStorage:', retryErr);
+      }
     }
   }, [cartItems]);
 
