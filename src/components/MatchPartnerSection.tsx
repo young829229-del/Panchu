@@ -4,11 +4,14 @@ import { Product } from '../types';
 import { motion } from 'motion/react';
 import { ProductImage } from './ProductImage';
 
+import { isProductVisibleForGender } from '../utils/storefrontCatalog';
+
 interface MatchPartnerSectionProps {
   onSelectProduct?: (product: Product) => void;
   theme?: 'light' | 'dark';
   gender?: 'male' | 'female';
   productIds?: string[];
+  resolvedProducts?: Product[];
   products?: Product[];
 }
 
@@ -17,17 +20,30 @@ export const MatchPartnerSection: React.FC<MatchPartnerSectionProps> = ({
   theme = 'light',
   gender = 'male',
   productIds,
+  resolvedProducts,
   products
 }) => {
   const isDark = theme === 'dark';
   const activeGender = gender === 'female' ? 'female' : 'male';
 
   const partnerItems = useMemo<PartnerPair[]>(() => {
+    if (resolvedProducts !== undefined) {
+      return resolvedProducts.map((p, idx) => ({
+        id: `partner-placed-${p.id}-${idx}`,
+        title: p.name,
+        price: p.price,
+        image: p.image,
+        label: p.badge || `PARTNER MATCH ${idx + 1}`,
+        isCoupleImage: idx === 0,
+        productRef: p
+      }));
+    }
+
     if (productIds && productIds.length > 0) {
       const catalog = products && products.length > 0 ? products : ALL_PRODUCTS;
       const resolved = productIds
-        .map(id => catalog.find(p => p.id === id || p.productId === id))
-        .filter((p): p is Product => Boolean(p));
+        .map((id) => catalog.find((p) => p.id === id || p.productId === id))
+        .filter((p): p is Product => Boolean(p) && isProductVisibleForGender(p, activeGender));
 
       if (resolved.length > 0) {
         return resolved.map((p, idx) => ({
@@ -40,9 +56,15 @@ export const MatchPartnerSection: React.FC<MatchPartnerSectionProps> = ({
           productRef: p
         }));
       }
+      if (products && products.length > 0) return [];
     }
-    return getMatchPartnerItems(activeGender);
-  }, [productIds, products, activeGender]);
+
+    return getMatchPartnerItems(activeGender).filter((item) =>
+      isProductVisibleForGender(item.productRef, activeGender)
+    );
+  }, [resolvedProducts, productIds, products, activeGender]);
+
+  if (partnerItems.length === 0) return null;
 
   return (
     <section id="match-partner" className={`w-full py-16 px-4 sm:px-6 md:px-12 border-t transition-colors duration-300 ${

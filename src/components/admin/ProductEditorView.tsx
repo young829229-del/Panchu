@@ -1,41 +1,59 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   ArrowLeft,
   Upload,
   Trash2,
-  Check,
+  CheckCircle2,
   Image as ImageIcon,
   Loader2,
-  Sparkles,
   Save,
   Plus,
   X,
   AlertCircle,
-  Eye,
-  Tag
+  Star,
+  ArrowLeftRight,
+  Store
 } from 'lucide-react';
-import { Product } from '../../types';
-import { PanchuLogo } from '../PanchuLogo';
+import { HomepageSectionPlacement, Product } from '../../types';
 import {
   getCanonicalSizesSync,
-  getCanonicalProductTypesSync,
   subscribeSizes,
-  getProductByIdFromFirestore
+  getHomepageSectionsSync,
+  subscribeHomepageSections,
+  getProductByIdFromFirestore,
+  getCurrentMostSellingProductFromFirestore
 } from '../../services/firebaseService';
 import {
   optimizeProductImageForFirestore,
   OptimizedImageResult,
   FIRESTORE_SAFE_IMAGE_BUDGET_BYTES
 } from '../../utils/imageOptimizer';
+import {
+  resolveProductCategoryTitle,
+  formatGenderTypeLabel
+} from '../../utils/storefrontCatalog';
 
 interface PendingOptimizedImage {
+  id: string;
   file: File;
   result: OptimizedImageResult;
+}
+
+interface GalleryDisplayItem {
+  key: string;
+  kind: 'existing' | 'pending';
+  src: string;
+  alt: string;
+  isPrimary: boolean;
+  existingIndex?: number;
+  pendingId?: string;
+  badgeText?: string;
 }
 
 interface ProductEditorViewProps {
   product: Partial<Product>;
   isNew: boolean;
+  products?: Product[];
   onSave: (product: Partial<Product>, newImageFiles: File[]) => Promise<void>;
   onDelete?: (productId: string, name: string) => Promise<void>;
   onBack: () => void;
@@ -43,11 +61,16 @@ interface ProductEditorViewProps {
   errorMessage?: string;
 }
 
-const COLLECTIONS = ['ESSENTIALS', 'SIGNATURE', 'MONOCHROME 2026', 'STREETWEAR DROP 01', 'LIMITED EDITION'];
+const GENDER_RULE_COPY: Record<'male' | 'female' | 'unisex', string> = {
+  male: 'Displays only in the Male storefront, inside the selected category.',
+  female: 'Displays only in the Female storefront, inside the selected category.',
+  unisex: 'Displays in BOTH Male and Female storefronts, inside the selected category.'
+};
 
 export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
   product: initialProduct,
   isNew,
+  products = [],
   onSave,
   onDelete,
   onBack,
@@ -55,7 +78,9 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
   errorMessage: initialError
 }) => {
   const [availableSizes, setAvailableSizes] = useState<string[]>(() => getCanonicalSizesSync());
-  const [availableTypes, setAvailableTypes] = useState<string[]>(() => getCanonicalProductTypesSync());
+  const [homepageSections, setHomepageSections] = useState<HomepageSectionPlacement[]>(() =>
+    getHomepageSectionsSync()
+  );
 
   const [newCustomSizeInput, setNewCustomSizeInput] = useState('');
   const [showAddSizeInput, setShowAddSizeInput] = useState(false);
@@ -64,71 +89,141 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
     const unsubSize = subscribeSizes((szs) => {
       if (szs && szs.length > 0) setAvailableSizes(szs);
     });
+    const unsubSections = subscribeHomepageSections((secs) => {
+      if (secs && secs.length > 0) setHomepageSections(secs);
+    });
     return () => {
       unsubSize();
+      unsubSections();
     };
   }, []);
 
-  const initialCategoriesList = Array.isArray(initialProduct.categories)
-    ? initialProduct.categories
-    : (() => {
-        const cats: string[] = [];
-        if (initialProduct.category) cats.push(initialProduct.category);
-        if (initialProduct.bestSelling || initialProduct.badge?.toLowerCase().includes('best')) cats.push('Best Selling');
-        if (initialProduct.collection?.toLowerCase().includes('summer') || initialProduct.id?.includes('summer')) cats.push('Summer');
-        if (initialProduct.collection?.toLowerCase().includes('winter') || initialProduct.id?.includes('winter')) cats.push('Winter');
-        if (initialProduct.name?.toLowerCase().includes('hood') || initialProduct.name?.toLowerCase().includes('oversize')) cats.push('Oversized');
-        if (initialProduct.name?.toLowerCase().includes('tee') || initialProduct.name?.toLowerCase().includes('shirt')) cats.push('Shirts');
-        return cats.length > 0 ? Array.from(new Set(cats)) : ['Best Selling'];
-      })();
+  // Deduplicated live storefront categories (never invent new ones or duplicate existing ones)
+  const storefrontCategories = useMemo(() => {
+    const seen = new Set<string>();
+    const list: HomepageSectionPlacement[] = [];
+    for (const sec of homepageSections) {
+      const title = String(sec.title || '').trim();
+      const key = title.toLowerCase();
+      if (!title || seen.has(key)) continue;
+      seen.add(key);
+      list.push(sec);
+    }
+    return list;
+  }, [homepageSections]);
 
-  const initialSizesList = Array.isArray(initialProduct.sizes) && initialProduct.sizes.length > 0
-    ? initialProduct.sizes
-    : ['S', 'M', 'L', 'XL'];
+  const initialGender: 'male' | 'female' | 'unisex' =
+    initialProduct.gender === 'male' || initialProduct.gender === 'female' || initialProduct.gender === 'unisex'
+      ? initialProduct.gender
+      : 'unisex';
+
+  const initialCategoryTitle = useMemo(
+    () => resolveProductCategoryTitle(initialProduct, homepageSections),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
+  const initialSizesList =
+    Array.isArray(initialProduct.sizes) && initialProduct.sizes.length > 0
+      ? initialProduct.sizes
+      : ['S', 'M', 'L', 'XL'];
 
   const initialStock: Record<string, number> = {};
   initialSizesList.forEach((s) => {
-    initialStock[s] = (initialProduct.stock && typeof initialProduct.stock[s] === 'number')
-      ? initialProduct.stock[s]
-      : 10;
+    initialStock[s] =
+      initialProduct.stock && typeof initialProduct.stock[s] === 'number'
+        ? initialProduct.stock[s]
+        : 10;
   });
+
+  const initialExistingImages = useMemo(() => {
+    const list =
+      Array.isArray(initialProduct.images) && initialProduct.images.length > 0
+        ? initialProduct.images.filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+        : initialProduct.image
+          ? [initialProduct.image]
+          : [];
+    return Array.from(new Set(list));
+  }, [initialProduct.image, initialProduct.images]);
 
   const [formData, setFormData] = useState<Partial<Product>>({
     name: initialProduct.name || '',
-    subtitle: initialProduct.subtitle || 'PANCHU SIGNATURE DROP 2026',
     price: initialProduct.price ?? 1500,
     MRP: initialProduct.MRP || initialProduct.originalPrice || 1800,
     originalPrice: initialProduct.originalPrice || initialProduct.MRP || 1800,
     description: initialProduct.description || '',
-    category: initialProduct.category || initialCategoriesList[0] || 'Tees',
-    categories: initialCategoriesList,
-    typeLabel: initialProduct.typeLabel || 'Unisex',
-    collection: initialProduct.collection || 'ESSENTIALS',
-    gender: initialProduct.gender || 'unisex',
-    image: initialProduct.image || '',
-    images: initialProduct.images || (initialProduct.image ? [initialProduct.image] : []),
+    category: initialCategoryTitle,
+    categories: [initialCategoryTitle],
+    gender: initialGender,
+    mostSelling: Boolean(initialProduct.mostSelling),
+    image: initialExistingImages[0] || '',
+    images: initialExistingImages,
     sizes: initialSizesList,
     stock: initialProduct.stock || initialStock,
     active: initialProduct.active ?? true,
     inStock: initialProduct.inStock ?? true,
-    id: initialProduct.id
+    id: initialProduct.id,
+    productId: initialProduct.productId || initialProduct.id
   });
 
   const [pendingOptimizedImages, setPendingOptimizedImages] = useState<PendingOptimizedImage[]>([]);
+  const [activePreviewKey, setActivePreviewKey] = useState<string>(
+    initialExistingImages.length > 0 ? `existing-0` : ''
+  );
+  const [primaryKey, setPrimaryKey] = useState<string>(
+    initialExistingImages.length > 0 ? `existing-0` : ''
+  );
+  const [uploadMode, setUploadMode] = useState<'add' | 'replace'>('add');
+
   const [isOptimizingImages, setIsOptimizingImages] = useState<boolean>(false);
   const [isLoadingFreshDoc, setIsLoadingFreshDoc] = useState<boolean>(false);
   const [error, setError] = useState<string>(initialError || '');
   const [saveSuccess, setSaveSuccess] = useState<boolean>(false);
+
+  // Exclusive Most Selling lookup & confirmation dialog state
+  const currentEditingId = String(formData.id || initialProduct.id || initialProduct.productId || '').trim();
+  const [fetchedOtherMostSelling, setFetchedOtherMostSelling] = useState<Product | null>(null);
+  const [showMostSellingDialog, setShowMostSellingDialog] = useState<boolean>(false);
+  const [showDeleteDialog, setShowDeleteDialog] = useState<boolean>(false);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const hasUserEditedRef = useRef<boolean>(false);
-
-  const imagePreviewUrls = pendingOptimizedImages.map((item) => item.result.dataUrl);
 
   useEffect(() => {
     if (initialError) {
       setError(initialError);
     }
   }, [initialError]);
+
+  // Identify any existing other product holding Most Selling from live props or Firestore query
+  const otherMostSellingProduct = useMemo(() => {
+    const fromProps = products.find(
+      (p) => Boolean(p.mostSelling) && p.id !== currentEditingId && p.productId !== currentEditingId
+    );
+    if (fromProps) return fromProps;
+    if (
+      fetchedOtherMostSelling &&
+      fetchedOtherMostSelling.id !== currentEditingId &&
+      fetchedOtherMostSelling.productId !== currentEditingId
+    ) {
+      return fetchedOtherMostSelling;
+    }
+    return null;
+  }, [products, currentEditingId, fetchedOtherMostSelling]);
+
+  useEffect(() => {
+    let cancelled = false;
+    getCurrentMostSellingProductFromFirestore(currentEditingId || undefined)
+      .then((found) => {
+        if (!cancelled) {
+          setFetchedOtherMostSelling(found);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentEditingId]);
 
   // Load authoritative product record directly from its existing Firestore document when editing
   useEffect(() => {
@@ -140,37 +235,47 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
 
     getProductByIdFromFirestore(targetId)
       .then((freshDoc) => {
-        if (cancelled) return;
-        if (!freshDoc) {
-          setError(`Product record "${targetId}" could not be found in Firestore.`);
+        if (cancelled || !freshDoc) {
+          if (!cancelled && !freshDoc) {
+            setError(`Product record "${targetId}" could not be found in Firestore.`);
+          }
           return;
         }
         if (hasUserEditedRef.current) return;
 
-        const freshCategories =
-          Array.isArray(freshDoc.categories) && freshDoc.categories.length > 0
-            ? freshDoc.categories
-            : freshDoc.category
-              ? [freshDoc.category]
-              : ['Best Selling'];
+        const freshSections = getHomepageSectionsSync();
+        const freshCategory = resolveProductCategoryTitle(freshDoc, freshSections);
+        const freshImages = Array.from(
+          new Set(
+            (Array.isArray(freshDoc.images) && freshDoc.images.length > 0
+              ? freshDoc.images
+              : freshDoc.image
+                ? [freshDoc.image]
+                : []
+            ).filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+          )
+        );
+        const freshPrimaryIdx = freshDoc.image ? Math.max(0, freshImages.indexOf(freshDoc.image)) : 0;
+        const freshPrimaryKey = freshImages.length > 0 ? `existing-${freshPrimaryIdx}` : '';
 
         setFormData({
           ...freshDoc,
           id: freshDoc.id,
           productId: freshDoc.id,
-          categories: freshCategories,
-          category: freshDoc.category || freshCategories[0] || 'Tees',
-          images: Array.isArray(freshDoc.images) && freshDoc.images.length > 0
-            ? freshDoc.images
-            : freshDoc.image
-              ? [freshDoc.image]
-              : [],
-          image: freshDoc.image || (Array.isArray(freshDoc.images) && freshDoc.images[0]) || ''
+          category: freshCategory,
+          categories: [freshCategory],
+          gender:
+            freshDoc.gender === 'male' || freshDoc.gender === 'female' || freshDoc.gender === 'unisex'
+              ? freshDoc.gender
+              : 'unisex',
+          mostSelling: Boolean(freshDoc.mostSelling),
+          images: freshImages,
+          image: freshImages[freshPrimaryIdx] || freshImages[0] || ''
         });
+        setPrimaryKey(freshPrimaryKey);
+        setActivePreviewKey(freshPrimaryKey);
       })
-      .catch(() => {
-        // Keep initial snapshot if offline/network transient
-      })
+      .catch(() => {})
       .finally(() => {
         if (!cancelled) setIsLoadingFreshDoc(false);
       });
@@ -179,6 +284,47 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
       cancelled = true;
     };
   }, [isNew, initialProduct.id, initialProduct.productId]);
+
+  // Build unified gallery items list (existing + pending optimized)
+  const galleryItems: GalleryDisplayItem[] = useMemo(() => {
+    const existingList = (formData.images || []).map((src, idx) => {
+      const key = `existing-${idx}`;
+      return {
+        key,
+        kind: 'existing' as const,
+        src,
+        alt: `${formData.name || 'Product'} photo ${idx + 1}`,
+        isPrimary: primaryKey ? primaryKey === key : idx === 0,
+        existingIndex: idx
+      };
+    });
+
+    const pendingList = pendingOptimizedImages.map((item, idx) => {
+      const key = `pending-${item.id}`;
+      return {
+        key,
+        kind: 'pending' as const,
+        src: item.result.dataUrl,
+        alt: item.file.name || `Uploaded photo ${idx + 1}`,
+        isPrimary: primaryKey
+          ? primaryKey === key
+          : existingList.length === 0 && idx === 0,
+        pendingId: item.id,
+        badgeText: `${item.result.mimeType === 'image/webp' ? 'WEBP' : 'JPEG'} · ${Math.ceil(item.result.sizeBytes / 1024)}KB`
+      };
+    });
+
+    const combined = [...existingList, ...pendingList];
+    if (combined.length > 0 && !combined.some((g) => g.isPrimary)) {
+      combined[0].isPrimary = true;
+    }
+    return combined;
+  }, [formData.images, formData.name, pendingOptimizedImages, primaryKey]);
+
+  const activePreviewItem = useMemo(() => {
+    if (galleryItems.length === 0) return null;
+    return galleryItems.find((g) => g.key === activePreviewKey) || galleryItems.find((g) => g.isPrimary) || galleryItems[0];
+  }, [galleryItems, activePreviewKey]);
 
   const totalStock = Object.values(formData.stock || {}).reduce<number>(
     (acc, val) => acc + Number(val || 0),
@@ -199,6 +345,11 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
     0
   );
   const totalImagesBytes = existingImagesBytes + pendingImagesBytes;
+
+  const triggerFilePicker = (mode: 'add' | 'replace') => {
+    setUploadMode(mode);
+    fileInputRef.current?.click();
+  };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files || e.target.files.length === 0) return;
@@ -227,7 +378,6 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
         );
         return;
       }
-
       validFiles.push(file);
     }
 
@@ -238,6 +388,58 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
     setIsOptimizingImages(true);
 
     try {
+      // REPLACE MODE: replace the currently previewed image with the first selected file
+      if (uploadMode === 'replace' && activePreviewItem) {
+        const replacementFile = validFiles[0];
+        let baseExistingImages = [...(formData.images || [])];
+        let basePending = [...pendingOptimizedImages];
+        const targetWasPrimary = activePreviewItem.isPrimary;
+
+        if (activePreviewItem.kind === 'existing' && typeof activePreviewItem.existingIndex === 'number') {
+          baseExistingImages = baseExistingImages.filter((_, i) => i !== activePreviewItem.existingIndex);
+        } else if (activePreviewItem.kind === 'pending' && activePreviewItem.pendingId) {
+          basePending = basePending.filter((p) => p.id !== activePreviewItem.pendingId);
+        }
+
+        const baseExistingBytes = baseExistingImages.reduce(
+          (sum, url) => sum + new TextEncoder().encode(url).length + 1,
+          0
+        );
+        const basePendingBytes = basePending.reduce((sum, p) => sum + p.result.sizeBytes + 1, 0);
+        const remainingBudget = FIRESTORE_SAFE_IMAGE_BUDGET_BYTES - (baseExistingBytes + basePendingBytes);
+
+        if (remainingBudget < 75_000) {
+          throw new Error(
+            `Cannot fit replacement image inside Cloud Firestore's 1 MiB document limit without losing quality. Remove another photo first.`
+          );
+        }
+
+        const perImageTarget = Math.max(75_000, Math.min(580_000, remainingBudget));
+        const optimized = await optimizeProductImageForFirestore(replacementFile, perImageTarget);
+        if (baseExistingBytes + basePendingBytes + optimized.sizeBytes + 1 > FIRESTORE_SAFE_IMAGE_BUDGET_BYTES) {
+          throw new Error(
+            `Replacement image (${Math.ceil(optimized.sizeBytes / 1024)} KB) exceeds Cloud Firestore's 1 MiB document budget.`
+          );
+        }
+
+        const newId = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const nextPending = [...basePending, { id: newId, file: replacementFile, result: optimized }];
+        const nextKey = `pending-${newId}`;
+
+        setFormData((prev) => ({
+          ...prev,
+          images: baseExistingImages,
+          image: baseExistingImages[0] || optimized.dataUrl
+        }));
+        setPendingOptimizedImages(nextPending);
+        setActivePreviewKey(nextKey);
+        if (targetWasPrimary) {
+          setPrimaryKey(nextKey);
+        }
+        return;
+      }
+
+      // ADD MODE: append optimized image(s) while preserving quality-first budget
       const remainingForNewBatch = FIRESTORE_SAFE_IMAGE_BUDGET_BYTES - totalImagesBytes;
       const perImageTarget = Math.max(
         75_000,
@@ -257,20 +459,28 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
               break;
             }
             running += optimized.sizeBytes + 1;
-            appended.push({ file, result: optimized });
+            appended.push({
+              id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              file,
+              result: optimized
+            });
           }
         } catch {
           canFitAppend = false;
         }
       }
 
-      if (canFitAppend) {
+      if (canFitAppend && appended.length > 0) {
+        const hadAnyImages = galleryItems.length > 0;
+        const nextFirstKey = `pending-${appended[0].id}`;
         setPendingOptimizedImages((prev) => [...prev, ...appended]);
+        setActivePreviewKey(nextFirstKey);
+        if (!hadAnyImages) {
+          setPrimaryKey(nextFirstKey);
+        }
         return;
       }
 
-      // If appending on top of previously high-budgeted pending images was tight,
-      // rebalance all pending files fairly within the quality floor.
       const allPendingFiles = [...pendingOptimizedImages.map((p) => p.file), ...validFiles];
       const totalAvailableForPending = FIRESTORE_SAFE_IMAGE_BUDGET_BYTES - existingImagesBytes;
       if (totalAvailableForPending < 75_000 * allPendingFiles.length) {
@@ -295,10 +505,21 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
           );
         }
         runningBytes += optimized.sizeBytes + 1;
-        rebalanced.push({ file, result: optimized });
+        rebalanced.push({
+          id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          file,
+          result: optimized
+        });
       }
 
       setPendingOptimizedImages(rebalanced);
+      if (rebalanced.length > 0) {
+        const lastKey = `pending-${rebalanced[rebalanced.length - 1].id}`;
+        setActivePreviewKey(lastKey);
+        if ((formData.images || []).length === 0) {
+          setPrimaryKey(`pending-${rebalanced[0].id}`);
+        }
+      }
     } catch (optErr: any) {
       setError(optErr?.message || 'Failed to optimize selected product image.');
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -307,33 +528,53 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
     }
   };
 
-  const handleRemoveExistingImage = (idxToRemove: number) => {
+  const handleRemoveGalleryItem = (itemToRemove: GalleryDisplayItem) => {
     hasUserEditedRef.current = true;
-    const updatedImages = (formData.images || []).filter((_, idx) => idx !== idxToRemove);
-    const updatedPrimary = updatedImages[0] || '';
-    setFormData({
-      ...formData,
-      images: updatedImages,
-      image: updatedPrimary
-    });
+    const remaining = galleryItems.filter((item) => item.key !== itemToRemove.key);
+
+    if (itemToRemove.kind === 'existing' && typeof itemToRemove.existingIndex === 'number') {
+      const updatedExisting = (formData.images || []).filter((_, idx) => idx !== itemToRemove.existingIndex);
+      setFormData((prev) => ({
+        ...prev,
+        images: updatedExisting,
+        image: updatedExisting[0] || ''
+      }));
+      // Re-index existing primary/preview keys cleanly
+      if (itemToRemove.isPrimary) {
+        setPrimaryKey(remaining[0] ? (remaining[0].kind === 'existing' ? 'existing-0' : remaining[0].key) : '');
+      } else if (primaryKey.startsWith('existing-')) {
+        const oldPrimaryIdx = parseInt(primaryKey.replace('existing-', ''), 10);
+        if (oldPrimaryIdx > itemToRemove.existingIndex) {
+          setPrimaryKey(`existing-${oldPrimaryIdx - 1}`);
+        }
+      }
+      if (activePreviewKey === itemToRemove.key) {
+        setActivePreviewKey(remaining[0] ? (remaining[0].kind === 'existing' ? 'existing-0' : remaining[0].key) : '');
+      } else if (activePreviewKey.startsWith('existing-')) {
+        const oldPreviewIdx = parseInt(activePreviewKey.replace('existing-', ''), 10);
+        if (oldPreviewIdx > itemToRemove.existingIndex) {
+          setActivePreviewKey(`existing-${oldPreviewIdx - 1}`);
+        }
+      }
+    } else if (itemToRemove.kind === 'pending' && itemToRemove.pendingId) {
+      setPendingOptimizedImages((prev) => prev.filter((p) => p.id !== itemToRemove.pendingId));
+      if (itemToRemove.isPrimary) {
+        setPrimaryKey(remaining[0]?.key || '');
+      }
+      if (activePreviewKey === itemToRemove.key) {
+        setActivePreviewKey(remaining[0]?.key || '');
+      }
+    }
   };
 
-  const handleRemoveNewImage = (idxToRemove: number) => {
+  const handleSetActiveAsPrimary = () => {
+    if (!activePreviewItem) return;
     hasUserEditedRef.current = true;
-    setPendingOptimizedImages((prev) => prev.filter((_, idx) => idx !== idxToRemove));
-  };
-
-  const handleSetPrimaryExistingImage = (url: string) => {
-    hasUserEditedRef.current = true;
-    const existing = (formData.images || []).filter((img) => img !== url);
-    setFormData({
-      ...formData,
-      image: url,
-      images: [url, ...existing]
-    });
+    setPrimaryKey(activePreviewItem.key);
   };
 
   const handleStockChange = (size: string, val: number) => {
+    hasUserEditedRef.current = true;
     const currentStock = { ...(formData.stock || {}) };
     currentStock[size] = Math.max(0, val);
     setFormData({
@@ -347,17 +588,18 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
     const currentSizes = formData.sizes || [];
     if (currentSizes.includes(sizeToAdd)) return;
 
+    hasUserEditedRef.current = true;
     const updatedSizes = [...currentSizes, sizeToAdd];
     const updatedStock = { ...(formData.stock || {}) };
     if (typeof updatedStock[sizeToAdd] !== 'number') {
-      updatedStock[sizeToAdd] = 10;
+      updatedStock[sizeToAdd] = 0;
     }
 
     setFormData({
       ...formData,
       sizes: updatedSizes,
       stock: updatedStock,
-      inStock: Object.values(updatedStock).some(q => Number(q) > 0)
+      inStock: Object.values(updatedStock).some((q) => Number(q) > 0)
     });
   };
 
@@ -365,10 +607,12 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
     const currentSizes = formData.sizes || [];
     if (currentSizes.length <= 1) {
       setError('Product must have at least one apparel size.');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
 
-    const updatedSizes = currentSizes.filter(s => s !== sizeToRemove);
+    hasUserEditedRef.current = true;
+    const updatedSizes = currentSizes.filter((s) => s !== sizeToRemove);
     const updatedStock = { ...(formData.stock || {}) };
     delete updatedStock[sizeToRemove];
 
@@ -376,7 +620,7 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
       ...formData,
       sizes: updatedSizes,
       stock: updatedStock,
-      inStock: Object.values(updatedStock).some(q => Number(q) > 0)
+      inStock: Object.values(updatedStock).some((q) => Number(q) > 0)
     });
   };
 
@@ -385,15 +629,37 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
     if (!trimmed) return;
 
     if (!availableSizes.includes(trimmed)) {
-      setAvailableSizes(prev => [...prev, trimmed]);
+      setAvailableSizes((prev) => [...prev, trimmed]);
     }
     handleAddSizeToProduct(trimmed);
     setNewCustomSizeInput('');
     setShowAddSizeInput(false);
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleToggleMostSelling = () => {
+    const currentlyOn = Boolean(formData.mostSelling);
+    if (!currentlyOn) {
+      if (otherMostSellingProduct) {
+        setShowMostSellingDialog(true);
+      } else {
+        hasUserEditedRef.current = true;
+        setFormData((prev) => ({ ...prev, mostSelling: true }));
+      }
+    } else {
+      hasUserEditedRef.current = true;
+      setFormData((prev) => ({ ...prev, mostSelling: false }));
+    }
+  };
+
+  const handleConfirmReplaceMostSelling = () => {
+    hasUserEditedRef.current = true;
+    setFormData((prev) => ({ ...prev, mostSelling: true }));
+    setShowMostSellingDialog(false);
+  };
+
+  const handleSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+
     if (!formData.name?.trim()) {
       setError('Product title / name is required.');
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -415,24 +681,34 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
     setError('');
 
     try {
-      const optimizedPendingUrls = pendingOptimizedImages.map((item) => item.result.dataUrl);
-      const mergedImages = [...(formData.images || []), ...optimizedPendingUrls];
-      const primaryImage =
-        formData.image && mergedImages.includes(formData.image)
-          ? formData.image
-          : mergedImages[0] || '';
+      // Order gallery so the chosen Primary image is index 0
+      const primaryItem = galleryItems.find((g) => g.isPrimary) || galleryItems[0];
+      const orderedGalleryUrls = primaryItem
+        ? [primaryItem.src, ...galleryItems.filter((g) => g.key !== primaryItem.key).map((g) => g.src)]
+        : [];
+      const primaryImage = orderedGalleryUrls[0] || '';
+      const selectedCategory = formData.category || storefrontCategories[0]?.title || 'Best Sellers';
+      const selectedGender: 'male' | 'female' | 'unisex' =
+        formData.gender === 'male' || formData.gender === 'female' || formData.gender === 'unisex'
+          ? formData.gender
+          : 'unisex';
+
       const dataToSave: Partial<Product> = {
         ...formData,
-        id: isNew ? undefined : (formData.id || initialProduct.id),
-        productId: isNew ? undefined : (formData.productId || formData.id || initialProduct.id),
+        id: isNew ? undefined : formData.id || initialProduct.id,
+        productId: isNew ? undefined : formData.productId || formData.id || initialProduct.id,
+        name: formData.name.trim(),
+        gender: selectedGender,
+        typeLabel: formatGenderTypeLabel(selectedGender),
+        category: selectedCategory,
+        categories: [selectedCategory],
+        mostSelling: Boolean(formData.mostSelling),
         image: primaryImage,
-        images: mergedImages,
-        category: formData.categories?.[0] || formData.category || 'Tees',
-        categories: formData.categories && formData.categories.length > 0 ? formData.categories : ['Best Selling'],
-        typeLabel: formData.typeLabel?.trim() || 'Unisex',
+        images: orderedGalleryUrls,
         sizes: formData.sizes && formData.sizes.length > 0 ? formData.sizes : ['S', 'M', 'L', 'XL'],
         stock: formData.stock || {}
       };
+
       await onSave(dataToSave, []);
       setSaveSuccess(true);
       setTimeout(() => {
@@ -448,638 +724,802 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
     }
   };
 
+  const activeGender: 'male' | 'female' | 'unisex' =
+    formData.gender === 'male' || formData.gender === 'female' || formData.gender === 'unisex'
+      ? formData.gender
+      : 'unisex';
+
+  const selectedCategory = formData.category || storefrontCategories[0]?.title || 'Best Sellers';
+  const quickAddSizes = availableSizes.filter((sz) => !(formData.sizes || []).includes(sz));
+
   return (
-    <div className="w-full min-h-screen bg-[#f8f9fa] text-stone-900 font-sans antialiased flex flex-col">
-      {/* Sticky Top Header Bar */}
-      <header className="sticky top-0 z-40 bg-white border-b border-stone-200 shadow-xs">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-          
-          {/* Left: Back button & Breadcrumb */}
-          <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+    <div className="min-h-screen flex flex-col pb-24 bg-[#F9F9F9] text-[#1A1C1C] font-sans antialiased">
+      {/* Top Admin Header */}
+      <header className="sticky top-0 z-30 bg-white border-b border-[#E2E2E2]">
+        <div className="max-w-2xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={onBack}
-              className="p-2 -ml-2 rounded-xl text-stone-600 hover:text-stone-900 hover:bg-stone-100 transition-colors flex items-center gap-1.5 cursor-pointer shrink-0"
-              title="Return to Product Catalog"
+              aria-label="Back to products"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-white text-[#1A1C1C] border border-[#E2E2E2] hover:bg-[#F3F3F3] transition-colors cursor-pointer shrink-0"
             >
               <ArrowLeft className="w-4 h-4" />
-              <span className="text-xs font-semibold hidden sm:inline">Product Catalog</span>
             </button>
-
-            <span className="text-stone-300 hidden sm:inline">/</span>
-
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-md bg-[#ff4d4f]/10 text-[#ff4d4f] uppercase tracking-wider shrink-0">
-                {isNew ? 'New Product' : 'Edit Mode'}
-              </span>
-              <h1 className="text-sm sm:text-base font-bold text-stone-900 truncate">
-                {formData.name || 'Untitled Product'}
-              </h1>
-              {isLoadingFreshDoc && (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-stone-400 shrink-0" />
-              )}
-            </div>
+            <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-[#FFEDEB] text-[#930013] text-[11px] font-semibold uppercase tracking-wide shrink-0">
+              {isNew ? 'New Product' : 'Edit Mode'}
+            </span>
+            {isLoadingFreshDoc && (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#5D5F5F] shrink-0" />
+            )}
           </div>
 
-          {/* Right: Actions */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {!isNew && onDelete && formData.id && (
               <button
                 type="button"
-                onClick={() => onDelete(formData.id!, formData.name || 'Product')}
+                onClick={() => setShowDeleteDialog(true)}
                 disabled={isSaving}
-                className="p-2 sm:px-3 sm:py-2 rounded-xl text-stone-400 hover:text-red-600 hover:bg-red-50 text-xs font-medium transition-colors border border-transparent hover:border-red-100 flex items-center gap-1.5 cursor-pointer"
-                title="Delete Product from Firebase"
+                aria-label="Delete product"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-white text-[#5D5F5F] border border-[#E2E2E2] hover:text-[#BA1A1A] hover:bg-[#FFDAD6]/30 transition-colors cursor-pointer disabled:opacity-50"
               >
                 <Trash2 className="w-4 h-4" />
-                <span className="hidden md:inline">Delete</span>
               </button>
             )}
-
             <button
               type="button"
               onClick={onBack}
               disabled={isSaving}
-              className="px-3.5 py-2 rounded-xl text-xs font-medium text-stone-600 hover:bg-stone-100 border border-stone-200 transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center px-3 py-2 rounded-lg bg-white text-[#1A1C1C] border border-[#E2E2E2] hover:bg-[#F3F3F3] text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
             >
               Cancel
-            </button>
-
-            <button
-              type="button"
-              onClick={handleSubmit}
-              disabled={isSaving}
-              className="px-4 sm:px-5 py-2 rounded-xl bg-stone-900 hover:bg-black text-white text-xs font-bold font-sans shadow-sm flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50"
-            >
-              {isSaving ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Saving to Firebase...</span>
-                </>
-              ) : (
-                <>
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{isNew ? 'Publish Product' : 'Save Changes'}</span>
-                </>
-              )}
             </button>
           </div>
         </div>
       </header>
 
-      {/* Main Page Content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">
-        
-        {/* Banner Alerts */}
+      {/* Main Single-Column Editor */}
+      <form
+        onSubmit={handleSubmit}
+        onChangeCapture={() => {
+          hasUserEditedRef.current = true;
+        }}
+        className="flex-1 w-full max-w-2xl mx-auto px-4 py-4 flex flex-col gap-4"
+      >
+        {/* Alerts */}
         {error && (
-          <div className="mb-6 p-4 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-start gap-3">
-            <AlertCircle className="w-4 h-4 shrink-0 text-red-600 mt-0.5" />
-            <div className="space-y-1 min-w-0">
-              <div className="font-bold text-red-900">Product Save / Image Upload Error</div>
+          <div className="p-3.5 rounded-xl bg-[#FFDAD6] border border-[#BA1A1A]/30 text-[#93000A] text-xs flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 shrink-0 text-[#BA1A1A] mt-0.5" />
+            <div className="space-y-0.5 min-w-0">
+              <div className="font-bold">Product Save / Image Upload Error</div>
               <p className="font-mono text-[11px] break-words leading-relaxed">{error}</p>
             </div>
           </div>
         )}
 
         {saveSuccess && (
-          <div className="mb-6 p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-3">
-            <Check className="w-4 h-4 shrink-0 text-emerald-600" />
-            <span>Product saved successfully to Firebase Firestore!</span>
+          <div className="p-3.5 rounded-xl bg-[#E6F4EC] border border-[#0F7B43]/30 text-[#0A542D] text-xs font-semibold flex items-center gap-2.5">
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-[#0F7B43]" />
+            <span>Changes saved to Panchu catalog</span>
           </div>
         )}
 
-        <form
-          onSubmit={handleSubmit}
-          onChangeCapture={() => {
-            hasUserEditedRef.current = true;
-          }}
-          className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8"
+        {/* 1. PRODUCT IMAGES (FIRST SECTION) */}
+        <section
+          aria-labelledby="section-images-heading"
+          className="bg-white border border-[#E2E2E2] rounded-xl p-4 flex flex-col gap-3"
         >
-          
-          {/* LEFT COLUMN: Main Info, Pricing, Description, Sizes (8 Cols) */}
-          <div className="lg:col-span-8 space-y-6">
-            
-            {/* CARD 1: Core Details */}
-            <div className="bg-white rounded-2xl p-5 sm:p-7 border border-stone-200 shadow-2xs space-y-5">
-              <div className="flex items-center justify-between border-b border-stone-100 pb-3">
-                <h2 className="text-sm font-bold text-stone-900 uppercase tracking-wide">
-                  General Information
-                </h2>
-                <span className="text-[11px] text-stone-400 font-mono">* Required fields</span>
-              </div>
-
-              <div className="space-y-4">
-                <div>
-                  <label className="block text-xs font-bold text-stone-800 mb-1.5">
-                    Product Title *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={formData.name || ''}
-                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                    placeholder="e.g. OVERSIZED STREETWEAR HEAVY TEE"
-                    className="w-full px-4 py-3 rounded-xl border border-stone-200 bg-white text-sm font-sans text-stone-900 placeholder-stone-400 focus:outline-none focus:ring-2 focus:ring-stone-900/10 focus:border-stone-900 transition-all uppercase"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-bold text-stone-800 mb-1.5">
-                      Subtitle / Edition Label
-                    </label>
-                    <input
-                      type="text"
-                      value={formData.subtitle || ''}
-                      onChange={(e) => setFormData({ ...formData, subtitle: e.target.value })}
-                      placeholder="e.g. PANCHU SIGNATURE DROP 2026"
-                      className="w-full px-4 py-2.5 rounded-xl border border-stone-200 bg-white text-xs font-sans text-stone-900 placeholder-stone-400 focus:outline-none focus:ring-2 focus:ring-stone-900/10 focus:border-stone-900 transition-all uppercase"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-stone-800 mb-1.5">
-                      Collection / Season
-                    </label>
-                    <select
-                      value={formData.collection || 'ESSENTIALS'}
-                      onChange={(e) => setFormData({ ...formData, collection: e.target.value })}
-                      className="w-full px-4 py-2.5 rounded-xl border border-stone-200 bg-white text-xs font-sans text-stone-900 focus:outline-none focus:ring-2 focus:ring-stone-900/10 focus:border-stone-900 transition-all"
-                    >
-                      {COLLECTIONS.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-stone-800 mb-1.5">
-                    Product Description
-                  </label>
-                  <textarea
-                    rows={4}
-                    value={formData.description || ''}
-                    onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                    placeholder="Describe the fabric weight (GSM), fit silhouette, wash details, and styling notes..."
-                    className="w-full px-4 py-3 rounded-xl border border-stone-200 bg-white text-xs font-sans text-stone-900 placeholder-stone-400 focus:outline-none focus:ring-2 focus:ring-stone-900/10 focus:border-stone-900 transition-all leading-relaxed"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* CARD 2: Pricing & Discount */}
-            <div className="bg-white rounded-2xl p-5 sm:p-7 border border-stone-200 shadow-2xs space-y-5">
-              <div className="flex items-center justify-between border-b border-stone-100 pb-3">
-                <h2 className="text-sm font-bold text-stone-900 uppercase tracking-wide">
-                  Pricing & Value
-                </h2>
-                {discountPercent > 0 && (
-                  <span className="px-2.5 py-1 rounded-full bg-red-50 text-red-600 text-xs font-bold font-mono">
-                    {discountPercent}% OFF customer savings
-                  </span>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-stone-800 mb-1.5">
-                    Selling Price (NPR) *
-                  </label>
-                  <div className="relative">
-                    <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-stone-400 font-mono">
-                      Rs.
-                    </span>
-                    <input
-                      type="number"
-                      required
-                      min="0"
-                      value={formData.price || ''}
-                      onChange={(e) =>
-                        setFormData({ ...formData, price: Number(e.target.value) })
-                      }
-                      placeholder="1500"
-                      className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-stone-200 bg-white text-sm font-bold font-mono text-stone-900 focus:outline-none focus:ring-2 focus:ring-stone-900/10 focus:border-stone-900 transition-all"
-                    />
-                  </div>
-                  <p className="text-[11px] text-stone-400 mt-1">Price charged to customer</p>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-stone-800 mb-1.5">
-                    MRP / Original Price (NPR)
-                  </label>
-                  <div className="relative">
-                    <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-stone-400 font-mono">
-                      Rs.
-                    </span>
-                    <input
-                      type="number"
-                      min="0"
-                      value={formData.MRP || formData.originalPrice || ''}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        setFormData({
-                          ...formData,
-                          MRP: val,
-                          originalPrice: val
-                        });
-                      }}
-                      placeholder="1800"
-                      className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-stone-200 bg-white text-sm font-mono text-stone-600 focus:outline-none focus:ring-2 focus:ring-stone-900/10 focus:border-stone-900 transition-all"
-                    />
-                  </div>
-                  <p className="text-[11px] text-stone-400 mt-1">Strikethrough reference price</p>
-                </div>
-              </div>
-            </div>
-
-            {/* CARD 3: Size Inventory & Stock Levels */}
-            <div className="bg-white rounded-2xl p-5 sm:p-7 border border-stone-200 shadow-2xs space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-stone-100 pb-3">
-                <div>
-                  <h2 className="text-sm font-bold text-stone-900 uppercase tracking-wide">
-                    Inventory & Size Stock
-                  </h2>
-                  <p className="text-xs text-stone-500 mt-0.5">
-                    Manage sizes available for this product and stock quantities.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold font-mono px-3 py-1 bg-stone-100 rounded-full text-stone-800">
-                    Total: {totalStock} Units
-                  </span>
-                </div>
-              </div>
-
-              {/* Active Sizes on this Product */}
-              <div className="space-y-2">
-                <span className="text-[11px] font-bold text-stone-700 block uppercase tracking-wider">
-                  Active Sizes on Product ({(formData.sizes || []).length})
+          <header className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0 flex-wrap">
+              <h2 id="section-images-heading" className="text-[13px] font-bold uppercase tracking-wider text-[#1A1C1C]">
+                Product Images
+              </h2>
+              <span className="font-mono text-xs text-[#5D5F5F]">
+                {galleryItems.length} {galleryItems.length === 1 ? 'Photo' : 'Photos'}
+              </span>
+              {totalImagesBytes > 0 && (
+                <span className="font-mono text-[11px] text-[#747878]">
+                  · {Math.ceil(totalImagesBytes / 1024)} / {Math.floor(FIRESTORE_SAFE_IMAGE_BUDGET_BYTES / 1024)} KB
                 </span>
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
-                  {(formData.sizes || []).map((size) => {
-                    const qty = formData.stock?.[size] ?? 0;
-                    return (
-                      <div
-                        key={`size-stock-${size}`}
-                        className="p-3.5 rounded-2xl border border-stone-200/80 bg-[#faf9f8] text-center space-y-2 relative group"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-bold font-mono text-stone-800 uppercase">
-                            Size {size}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveSizeFromProduct(size)}
-                            className="p-1 text-stone-300 hover:text-red-600 rounded transition-colors cursor-pointer"
-                            title={`Remove size ${size} from product`}
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                        <div className="flex items-center justify-center gap-1.5">
-                          <input
-                            type="number"
-                            min="0"
-                            value={qty}
-                            onChange={(e) =>
-                              handleStockChange(size, parseInt(e.target.value) || 0)
-                            }
-                            className="w-full text-center font-mono font-bold text-sm bg-white py-1.5 rounded-xl border border-stone-200 focus:outline-none focus:ring-1 focus:ring-stone-900"
-                          />
-                        </div>
-                        <span
-                          className={`text-[10px] font-mono block ${
-                            qty > 0 ? 'text-emerald-600 font-semibold' : 'text-red-500 font-semibold'
-                          }`}
-                        >
-                          {qty > 0 ? `${qty} in stock` : 'Out of stock'}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => triggerFilePicker('add')}
+              disabled={isOptimizingImages}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#BB001B] text-white text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-60 shrink-0"
+            >
+              {isOptimizingImages ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Optimizing...</span>
+                </>
+              ) : (
+                <>
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Upload</span>
+                </>
+              )}
+            </button>
+          </header>
 
-              {/* Add Sizes to Product */}
-              <div className="pt-3 border-t border-stone-100 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-stone-700">
-                    Add Size to Product
-                  </span>
+          {/* Primary / Active Preview */}
+          <div className="relative rounded-lg bg-[#F3F3F3] border border-[#E2E2E2] overflow-hidden aspect-square">
+            {activePreviewItem ? (
+              <img
+                src={activePreviewItem.src}
+                alt={activePreviewItem.alt}
+                className="w-full h-full object-cover"
+                referrerPolicy="no-referrer"
+              />
+            ) : (
+              <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-[#5D5F5F] gap-2">
+                <ImageIcon className="w-10 h-10 stroke-1" />
+                <p className="text-xs">No product image uploaded yet</p>
+                <button
+                  type="button"
+                  onClick={() => triggerFilePicker('add')}
+                  className="text-xs font-semibold text-[#BB001B] underline cursor-pointer"
+                >
+                  Tap to upload high-quality photo
+                </button>
+              </div>
+            )}
+
+            {activePreviewItem?.isPrimary && (
+              <div className="absolute top-3 left-3 flex items-center gap-1">
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white text-[#1A1C1C] border border-[#E2E2E2] text-[11px] font-semibold shadow-2xs">
+                  <Star className="w-3 h-3 text-[#BB001B] fill-[#BB001B]" />
+                  <span>Primary Image</span>
+                </span>
+              </div>
+            )}
+
+            {activePreviewItem && !activePreviewItem.isPrimary && activePreviewItem.badgeText && (
+              <div className="absolute top-3 left-3">
+                <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-black/75 text-white text-[10px] font-mono font-semibold">
+                  {activePreviewItem.badgeText}
+                </span>
+              </div>
+            )}
+
+            {activePreviewItem && (
+              <div className="absolute bottom-3 right-3 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => triggerFilePicker('replace')}
+                  disabled={isOptimizingImages}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-[#1A1C1C] border border-[#E2E2E2] hover:bg-[#F3F3F3] text-xs font-semibold transition-colors cursor-pointer shadow-2xs"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                  <span>Replace</span>
+                </button>
+                {!activePreviewItem.isPrimary && (
                   <button
                     type="button"
-                    onClick={() => setShowAddSizeInput(!showAddSizeInput)}
-                    className="text-xs font-semibold text-[#ff4d4f] hover:underline flex items-center gap-1 cursor-pointer"
+                    onClick={handleSetActiveAsPrimary}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-black text-white text-xs font-semibold hover:bg-[#1C1B1B] transition-colors cursor-pointer shadow-2xs"
                   >
-                    <Plus className="w-3 h-3" />
-                    <span>Custom Size</span>
+                    <span>Set Primary</span>
                   </button>
-                </div>
-
-                {/* Inline custom size input */}
-                {showAddSizeInput && (
-                  <div className="flex items-center gap-2 p-2 bg-stone-50 rounded-xl border border-stone-200">
-                    <input
-                      type="text"
-                      placeholder="e.g. XL, 3XL, 28..."
-                      value={newCustomSizeInput}
-                      onChange={(e) => setNewCustomSizeInput(e.target.value)}
-                      className="px-2.5 py-1 text-xs font-mono font-bold uppercase rounded-lg border border-stone-300 bg-white flex-1 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleCreateCustomSizeOnTheFly}
-                      className="px-3 py-1 text-xs bg-stone-900 hover:bg-black text-white rounded-lg font-bold cursor-pointer"
-                    >
-                      Add Size
-                    </button>
-                  </div>
                 )}
-
-                {/* Unassigned Available Sizes Quick Click Chips */}
-                <div className="flex flex-wrap gap-2">
-                  {availableSizes.map((sz) => {
-                    const isAlreadyOnProduct = (formData.sizes || []).includes(sz);
-                    if (isAlreadyOnProduct) return null;
-
-                    return (
-                      <button
-                        key={`add-sz-${sz}`}
-                        type="button"
-                        onClick={() => handleAddSizeToProduct(sz)}
-                        className="px-2.5 py-1 rounded-lg border border-dashed border-stone-300 bg-white hover:border-emerald-600 hover:text-emerald-700 text-stone-600 text-xs font-mono font-bold transition-all cursor-pointer flex items-center gap-1"
-                        title={`Add ${sz} to this product`}
-                      >
-                        <Plus className="w-3 h-3" />
-                        <span>{sz}</span>
-                      </button>
-                    );
-                  })}
-                </div>
               </div>
-            </div>
-
+            )}
           </div>
 
-          {/* RIGHT COLUMN: Media & Images, Organization & Category (4 Cols) */}
-          <div className="lg:col-span-4 space-y-6">
-            
-            {/* CARD 4: Image Management & Uploads */}
-            <div className="bg-white rounded-2xl p-5 sm:p-7 border border-stone-200 shadow-2xs space-y-5">
-              <div className="flex items-center justify-between border-b border-stone-100 pb-3">
-                <h2 className="text-sm font-bold text-stone-900 uppercase tracking-wide">
-                  Product Images
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={isOptimizingImages}
-                  className="px-3 py-1.5 rounded-xl bg-[#ff4d4f] hover:bg-[#e04345] disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-2xs transition-colors"
-                >
-                  {isOptimizingImages ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>Optimizing...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>Upload</span>
-                    </>
-                  )}
-                </button>
-              </div>
-
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                accept="image/*"
-                onChange={handleFileChange}
-                className="hidden"
-              />
-
-              {/* Primary Image Preview Box */}
-              <div className="relative aspect-[3/4] bg-stone-100 rounded-2xl overflow-hidden border border-stone-200">
-                {formData.image || imagePreviewUrls[0] ? (
-                  <img
-                    src={formData.image || imagePreviewUrls[0]}
-                    alt="Primary Preview"
-                    className="w-full h-full object-cover"
-                    referrerPolicy="no-referrer"
-                  />
-                ) : (
-                  <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-stone-400 space-y-2">
-                    <ImageIcon className="w-10 h-10 stroke-1" />
-                    <p className="text-xs">No primary image selected</p>
+          {/* Gallery Thumbnails */}
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-[#5D5F5F]">Gallery Thumbnails</span>
+              <span className="font-mono text-[11px] text-[#5D5F5F]">Tap to preview</span>
+            </div>
+            <div className="grid grid-cols-4 gap-2">
+              {galleryItems.map((item) => {
+                const isSelected = activePreviewItem?.key === item.key;
+                return (
+                  <div
+                    key={item.key}
+                    className={`relative aspect-square rounded-lg overflow-hidden border-2 bg-[#F3F3F3] ${
+                      isSelected ? 'border-[#BB001B]' : 'border-[#E2E2E2]'
+                    }`}
+                  >
                     <button
                       type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="text-xs font-semibold text-[#ff4d4f] underline cursor-pointer"
+                      onClick={() => setActivePreviewKey(item.key)}
+                      aria-label={`Preview ${item.alt}`}
+                      className="w-full h-full block cursor-pointer"
                     >
-                      Click to upload photos
+                      <img
+                        src={item.src}
+                        alt={item.alt}
+                        className="w-full h-full object-cover"
+                        referrerPolicy="no-referrer"
+                      />
+                    </button>
+
+                    {item.isPrimary && (
+                      <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-white text-[#1A1C1C] border border-[#E2E2E2] text-[10px] font-semibold leading-none pointer-events-none">
+                        Primary
+                      </span>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        handleRemoveGalleryItem(item);
+                      }}
+                      aria-label="Remove image"
+                      className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black text-white flex items-center justify-center hover:bg-[#BB001B] transition-colors cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
                     </button>
                   </div>
-                )}
-                {(formData.image || imagePreviewUrls[0]) && (
-                  <span className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-black/75 backdrop-blur-xs text-white text-[10px] font-mono font-bold">
-                    Primary Display Image
-                  </span>
-                )}
-              </div>
+                );
+              })}
 
-              {/* Image Thumbnails Gallery */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-stone-600">
-                    Gallery ({(formData.images?.length || 0) + imagePreviewUrls.length} Photos)
-                  </span>
-                  {totalImagesBytes > 0 && (
-                    <span className="text-[10px] font-mono text-stone-400">
-                      {Math.ceil(totalImagesBytes / 1024)} KB / {Math.floor(FIRESTORE_SAFE_IMAGE_BUDGET_BYTES / 1024)} KB
-                    </span>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-3 gap-2">
-                  {/* Existing Images */}
-                  {(formData.images || []).map((imgUrl, idx) => {
-                    const isPrimary = formData.image === imgUrl;
-                    return (
-                      <div
-                        key={`existing-${idx}`}
-                        className={`group relative aspect-square rounded-xl overflow-hidden border-2 bg-stone-50 ${
-                          isPrimary ? 'border-[#ff4d4f]' : 'border-stone-200'
-                        }`}
-                      >
-                        <img
-                          src={imgUrl}
-                          alt=""
-                          className="w-full h-full object-cover"
-                          referrerPolicy="no-referrer"
-                        />
-                        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-1.5">
-                          {!isPrimary && (
-                            <button
-                              type="button"
-                              onClick={() => handleSetPrimaryExistingImage(imgUrl)}
-                              className="p-1 rounded bg-white text-stone-900 text-[9px] font-bold cursor-pointer hover:bg-stone-100"
-                              title="Set as Primary"
-                            >
-                              ★
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveExistingImage(idx)}
-                            className="p-1 rounded bg-red-600 text-white cursor-pointer hover:bg-red-700"
-                            title="Remove Photo"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-
-                  {/* Newly Optimized Images (Previewed before saving to Firestore) */}
-                  {pendingOptimizedImages.map((item, idx) => (
-                    <div
-                      key={`new-${idx}`}
-                      title={`${item.result.width}x${item.result.height} · ${item.result.mimeType === 'image/webp' ? 'WebP' : 'JPEG'} · ${Math.ceil(item.result.sizeBytes / 1024)} KB`}
-                      className="group relative aspect-square rounded-xl overflow-hidden border-2 border-dashed border-emerald-500 bg-emerald-50/20"
-                    >
-                      <img src={item.result.dataUrl} alt="" className="w-full h-full object-cover" />
-                      <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[8px] font-mono font-bold">
-                        {item.result.mimeType === 'image/webp' ? 'WEBP' : 'JPEG'} · {Math.ceil(item.result.sizeBytes / 1024)}KB
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveNewImage(idx)}
-                        className="absolute top-1 right-1 p-1 rounded bg-black/60 text-white cursor-pointer hover:bg-red-600"
-                        title="Discard"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </div>
-                  ))}
-
-                  {/* Add Image Tile */}
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="aspect-square rounded-xl border border-dashed border-stone-300 hover:border-stone-500 hover:bg-stone-50 transition-colors flex flex-col items-center justify-center text-stone-400 hover:text-stone-700 cursor-pointer"
-                  >
-                    <Plus className="w-5 h-5" />
-                    <span className="text-[10px] font-medium mt-1">Add</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* CARD 5: Product Type & Tag Label */}
-            <div className="bg-white rounded-2xl p-5 sm:p-7 border border-stone-200 shadow-2xs space-y-4">
-              <div className="border-b border-stone-100 pb-3">
-                <h2 className="text-sm font-bold text-stone-900 uppercase tracking-wide flex items-center gap-2">
-                  <Tag className="w-4 h-4 text-[#ff4d4f]" />
-                  <span>Product Type & Tag Label</span>
-                </h2>
-                <p className="text-xs text-stone-500 mt-0.5">
-                  Display badge shown on storefront product cards (default is "Unisex").
-                </p>
-              </div>
-
-              <div className="space-y-3">
-                <div className="flex flex-wrap gap-1.5">
-                  {['Unisex', "Men's", "Women's", 'Oversized', 'Regular Fit'].map((preset) => {
-                    const isPresetActive = (formData.typeLabel || 'Unisex') === preset;
-                    return (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => {
-                          let g: 'male' | 'female' | 'unisex' = 'unisex';
-                          if (preset === "Men's") g = 'male';
-                          if (preset === "Women's") g = 'female';
-                          setFormData({
-                            ...formData,
-                            typeLabel: preset,
-                            gender: g
-                          });
-                        }}
-                        className={`px-3 py-1.5 text-xs rounded-lg font-medium border cursor-pointer transition-all ${
-                          isPresetActive
-                            ? 'bg-black text-white border-black font-bold'
-                            : 'bg-stone-50 text-stone-700 border-stone-200 hover:border-stone-400'
-                        }`}
-                      >
-                        {preset}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Editable Free Text Input for custom label */}
-                <input
-                  type="text"
-                  value={formData.typeLabel || ''}
-                  onChange={(e) => setFormData({ ...formData, typeLabel: e.target.value })}
-                  placeholder="e.g. Unisex, Men's, Custom label..."
-                  className="w-full px-3.5 py-2 rounded-xl border border-stone-200 bg-white text-xs font-sans text-stone-900 focus:outline-none focus:ring-2 focus:ring-stone-900/10 focus:border-stone-900 transition-all font-semibold"
-                />
-              </div>
-
-              {/* Live Catalog Status */}
-              <div className="pt-3 border-t border-stone-100 flex items-center justify-between">
-                <div>
-                  <span className="text-xs font-bold text-stone-900 block">Catalog Visibility</span>
-                  <span className="text-[11px] text-stone-500">Show in live store search & listings</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setFormData({ ...formData, active: !formData.active })}
-                  className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer ${
-                    formData.active ? 'bg-emerald-600' : 'bg-stone-300'
-                  }`}
-                >
-                  <div
-                    className={`bg-white w-4 h-4 rounded-full shadow-xs transform transition-transform ${
-                      formData.active ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
-              </div>
-            </div>
-
-            {/* Bottom Submit in Mobile */}
-            <div className="lg:hidden pt-2">
               <button
-                type="submit"
-                disabled={isSaving}
-                className="w-full py-3.5 rounded-2xl bg-stone-900 hover:bg-black text-white font-bold text-sm shadow-md flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                type="button"
+                onClick={() => triggerFilePicker('add')}
+                disabled={isOptimizingImages}
+                className="aspect-square rounded-lg border border-dashed border-[#747878] bg-[#F3F3F3] flex flex-col items-center justify-center gap-1 text-[#5D5F5F] hover:bg-[#EEEEEE] transition-colors cursor-pointer disabled:opacity-50"
               >
-                {isSaving ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Saving Product to Firebase...</span>
-                  </>
-                ) : (
-                  <>
-                    <Save className="w-4 h-4" />
-                    <span>{isNew ? 'Publish Product' : 'Save Changes'}</span>
-                  </>
-                )}
+                <Plus className="w-4 h-4" />
+                <span className="text-[11px] font-semibold">Add</span>
               </button>
             </div>
-
           </div>
 
-        </form>
-      </main>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple={uploadMode === 'add'}
+            accept="image/*"
+            onChange={handleFileChange}
+            className="hidden"
+            aria-hidden="true"
+          />
+        </section>
+
+        {/* 2. PRODUCT NAME */}
+        <section
+          aria-labelledby="section-name-heading"
+          className="bg-white border border-[#E2E2E2] rounded-xl p-4 flex flex-col gap-3"
+        >
+          <header className="flex items-center justify-between">
+            <h2 id="section-name-heading" className="text-[13px] font-bold uppercase tracking-wider text-[#1A1C1C]">
+              Product Name
+            </h2>
+            <span className="text-xs font-medium text-[#BB001B]">* Required</span>
+          </header>
+
+          <label className="flex flex-col gap-1">
+            <span className="text-xs font-semibold text-[#1A1C1C]">Product Title</span>
+            <input
+              type="text"
+              required
+              value={formData.name || ''}
+              onChange={(e) => {
+                hasUserEditedRef.current = true;
+                setFormData({ ...formData, name: e.target.value });
+              }}
+              placeholder="e.g. PANCHU SIGNATURE FULL SLEEVE"
+              className="w-full rounded-lg border border-[#E2E2E2] bg-white px-3 py-2 text-sm text-[#1A1C1C] placeholder:text-[#5D5F5F] focus:outline-none focus:border-black focus:ring-1 focus:ring-black"
+            />
+          </label>
+        </section>
+
+        {/* 3. GENDER SELECTION */}
+        <section
+          aria-labelledby="section-gender-heading"
+          className="bg-white border border-[#E2E2E2] rounded-xl p-4 flex flex-col gap-3"
+        >
+          <header className="flex flex-col gap-1">
+            <h2 id="section-gender-heading" className="text-[13px] font-bold uppercase tracking-wider text-[#1A1C1C]">
+              Gender
+            </h2>
+            <p className="text-xs text-[#5D5F5F]">
+              Select audience classification to control which storefront displays this product.
+            </p>
+          </header>
+
+          <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Product gender audience">
+            {([
+              { value: 'male', label: 'Male' },
+              { value: 'female', label: 'Female' },
+              { value: 'unisex', label: 'Unisex' }
+            ] as const).map((opt) => {
+              const isSelected = activeGender === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => {
+                    hasUserEditedRef.current = true;
+                    setFormData({ ...formData, gender: opt.value });
+                  }}
+                  className={`flex items-center justify-center px-3 py-2.5 rounded-lg border text-sm font-semibold transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'border-black bg-black text-white'
+                      : 'border-[#E2E2E2] bg-white text-[#1A1C1C] hover:bg-[#F3F3F3]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-start gap-2 rounded-lg bg-[#F3F3F3] px-3 py-2 border border-[#E2E2E2]">
+            <Store className="w-4 h-4 text-[#5D5F5F] shrink-0 mt-0.5" />
+            <p className="text-xs text-[#1A1C1C]">{GENDER_RULE_COPY[activeGender]}</p>
+          </div>
+        </section>
+
+        {/* 4. CATEGORY SELECTION */}
+        <section
+          aria-labelledby="section-category-heading"
+          className="bg-white border border-[#E2E2E2] rounded-xl p-4 flex flex-col gap-3"
+        >
+          <header className="flex flex-col gap-1">
+            <h2 id="section-category-heading" className="text-[13px] font-bold uppercase tracking-wider text-[#1A1C1C]">
+              Storefront Category
+            </h2>
+            <p className="text-xs text-[#5D5F5F]">
+              Choose the live storefront section where this product appears.
+            </p>
+          </header>
+
+          <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Storefront category">
+            {storefrontCategories.map((cat) => {
+              const isSelected =
+                selectedCategory.trim().toLowerCase() === cat.title.trim().toLowerCase();
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => {
+                    hasUserEditedRef.current = true;
+                    setFormData({
+                      ...formData,
+                      category: cat.title,
+                      categories: [cat.title]
+                    });
+                  }}
+                  className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg border text-left text-xs font-semibold transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'border-black bg-black text-white'
+                      : 'border-[#E2E2E2] bg-white text-[#1A1C1C] hover:bg-[#F3F3F3]'
+                  }`}
+                >
+                  <span className="leading-snug">{cat.title}</span>
+                  {isSelected && <CheckCircle2 className="w-4 h-4 shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* 5. MOST SELLING (EXCLUSIVE 1-MAX SLOT) */}
+        <section
+          aria-labelledby="section-featured-heading"
+          className="bg-white border border-[#E2E2E2] rounded-xl p-4 flex flex-col gap-3"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 id="section-featured-heading" className="text-[13px] font-bold uppercase tracking-wider text-[#1A1C1C]">
+                  Most Selling
+                </h2>
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#FFEDEB] text-[#930013] text-[11px] font-semibold">
+                  Exclusive Slot (1 Max)
+                </span>
+              </div>
+              <p className="text-xs text-[#5D5F5F]">
+                Assigns this product to the single featured hero position, separate from normal category placement.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(formData.mostSelling)}
+              aria-labelledby="section-featured-heading"
+              onClick={handleToggleMostSelling}
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                formData.mostSelling ? 'bg-[#BB001B]' : 'bg-[#E2E2E2]'
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 rounded-full transition-transform ${
+                  formData.mostSelling
+                    ? 'translate-x-5 bg-white'
+                    : 'translate-x-0.5 bg-white border border-[#E2E2E2]'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 rounded-lg bg-[#F3F3F3] px-3 py-2 border border-[#E2E2E2]">
+            <span className={`text-xs ${formData.mostSelling ? 'text-[#1A1C1C] font-medium' : 'text-[#5D5F5F]'}`}>
+              {formData.mostSelling
+                ? otherMostSellingProduct
+                  ? `Assigned to this product (replaces "${otherMostSellingProduct.name}")`
+                  : 'Assigned to this product'
+                : otherMostSellingProduct
+                  ? `Currently featured: ${otherMostSellingProduct.name}`
+                  : 'No Most Selling product currently assigned'}
+            </span>
+            {formData.mostSelling && (
+              <span className="text-[11px] font-semibold text-[#BB001B] shrink-0">Active</span>
+            )}
+          </div>
+        </section>
+
+        {/* 6. PRODUCT DESCRIPTION */}
+        <section
+          aria-labelledby="section-details-heading"
+          className="bg-white border border-[#E2E2E2] rounded-xl p-4 flex flex-col gap-3"
+        >
+          <h2 id="section-details-heading" className="text-[13px] font-bold uppercase tracking-wider text-[#1A1C1C]">
+            Product Description
+          </h2>
+
+          <label className="flex flex-col gap-1">
+            <span className="sr-only">Product Description</span>
+            <textarea
+              rows={3}
+              value={formData.description || ''}
+              onChange={(e) => {
+                hasUserEditedRef.current = true;
+                setFormData({ ...formData, description: e.target.value });
+              }}
+              placeholder="Describe the fabric weight, silhouette, finish, and styling notes..."
+              className="w-full rounded-lg border border-[#E2E2E2] bg-white px-3 py-2 text-sm text-[#1A1C1C] placeholder:text-[#5D5F5F] focus:outline-none focus:border-black focus:ring-1 focus:ring-black leading-relaxed"
+            />
+          </label>
+        </section>
+
+        {/* 7. PRICING & VALUE */}
+        <section
+          aria-labelledby="section-pricing-heading"
+          className="bg-white border border-[#E2E2E2] rounded-xl p-4 flex flex-col gap-3"
+        >
+          <header className="flex items-center justify-between gap-2">
+            <h2 id="section-pricing-heading" className="text-[13px] font-bold uppercase tracking-wider text-[#1A1C1C]">
+              Pricing &amp; Value
+            </h2>
+            {discountPercent > 0 && (
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#FFEDEB] text-[#930013] text-xs font-semibold tabular-nums">
+                {discountPercent}% OFF savings
+              </span>
+            )}
+          </header>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-semibold text-[#1A1C1C]">
+                Selling Price (NPR) <span className="text-[#BB001B]">*</span>
+              </span>
+              <div className="relative flex items-center">
+                <span aria-hidden="true" className="absolute left-3 text-sm text-[#5D5F5F]">
+                  Rs.
+                </span>
+                <input
+                  type="number"
+                  required
+                  min="0"
+                  inputMode="numeric"
+                  value={formData.price || ''}
+                  onChange={(e) => {
+                    hasUserEditedRef.current = true;
+                    setFormData({ ...formData, price: Number(e.target.value) });
+                  }}
+                  placeholder="1500"
+                  className="w-full rounded-lg border border-[#E2E2E2] bg-white pl-10 pr-3 py-2 text-sm tabular-nums text-[#1A1C1C] focus:outline-none focus:border-black focus:ring-1 focus:ring-black"
+                />
+              </div>
+              <span className="text-xs text-[#5D5F5F]">Price charged to customer</span>
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-semibold text-[#1A1C1C]">MRP / Original Price (NPR)</span>
+              <div className="relative flex items-center">
+                <span aria-hidden="true" className="absolute left-3 text-sm text-[#5D5F5F]">
+                  Rs.
+                </span>
+                <input
+                  type="number"
+                  min="0"
+                  inputMode="numeric"
+                  value={formData.MRP || formData.originalPrice || ''}
+                  onChange={(e) => {
+                    hasUserEditedRef.current = true;
+                    const val = Number(e.target.value);
+                    setFormData({
+                      ...formData,
+                      MRP: val,
+                      originalPrice: val
+                    });
+                  }}
+                  placeholder="1800"
+                  className="w-full rounded-lg border border-[#E2E2E2] bg-white pl-10 pr-3 py-2 text-sm tabular-nums text-[#1A1C1C] focus:outline-none focus:border-black focus:ring-1 focus:ring-black"
+                />
+              </div>
+              <span className="text-xs text-[#5D5F5F]">Strikethrough reference price</span>
+            </label>
+          </div>
+        </section>
+
+        {/* 8. INVENTORY & SIZE STOCK */}
+        <section
+          aria-labelledby="section-inventory-heading"
+          className="bg-white border border-[#E2E2E2] rounded-xl p-4 flex flex-col gap-3"
+        >
+          <header className="flex items-center justify-between gap-2">
+            <div className="flex flex-col gap-0.5">
+              <h2 id="section-inventory-heading" className="text-[13px] font-bold uppercase tracking-wider text-[#1A1C1C]">
+                Inventory &amp; Size Stock
+              </h2>
+              <p className="text-xs text-[#5D5F5F]">Manage available sizes and stock quantities.</p>
+            </div>
+            <span className="inline-flex items-center shrink-0 px-3 py-1 rounded-full bg-[#F3F3F3] border border-[#E2E2E2] font-mono text-xs tabular-nums text-[#1A1C1C]">
+              Total: {totalStock} Units
+            </span>
+          </header>
+
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-[#5D5F5F]">
+              Active Sizes ({(formData.sizes || []).length})
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            {(formData.sizes || []).map((size) => {
+              const qty = formData.stock?.[size] ?? 0;
+              return (
+                <div
+                  key={`size-stock-${size}`}
+                  className="bg-[#F3F3F3] border border-[#E2E2E2] rounded-lg p-3 flex flex-col gap-2"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold uppercase text-[#1A1C1C]">
+                      SIZE {size}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveSizeFromProduct(size)}
+                      aria-label={`Remove size ${size}`}
+                      className="text-[#5D5F5F] hover:text-[#BA1A1A] transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <input
+                    type="number"
+                    min="0"
+                    inputMode="numeric"
+                    aria-label={`Stock for size ${size}`}
+                    value={qty}
+                    onChange={(e) => handleStockChange(size, parseInt(e.target.value, 10) || 0)}
+                    className="w-full rounded-lg border border-[#E2E2E2] bg-white px-2 py-1.5 text-center text-sm font-medium tabular-nums text-[#1A1C1C] focus:outline-none focus:border-black focus:ring-1 focus:ring-black"
+                  />
+
+                  <span
+                    className={`text-xs text-center font-medium ${
+                      qty > 0 ? 'text-[#0F7B43]' : 'text-[#BA1A1A]'
+                    }`}
+                  >
+                    {qty > 0 ? `${qty} in stock` : 'Out of stock'}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E2E2E2]">
+            <div className="flex flex-wrap items-center gap-2">
+              {quickAddSizes.map((sz) => (
+                <button
+                  key={`add-sz-${sz}`}
+                  type="button"
+                  onClick={() => handleAddSizeToProduct(sz)}
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white text-[#1A1C1C] border border-[#E2E2E2] hover:bg-[#F3F3F3] text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{sz}</span>
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowAddSizeInput((prev) => !prev)}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#BB001B] hover:opacity-80 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Custom Size</span>
+            </button>
+          </div>
+
+          {showAddSizeInput && (
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                placeholder="e.g. 3XL or Free Size"
+                value={newCustomSizeInput}
+                onChange={(e) => setNewCustomSizeInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleCreateCustomSizeOnTheFly();
+                  }
+                }}
+                className="flex-1 rounded-lg border border-[#E2E2E2] bg-white px-3 py-2 text-sm text-[#1A1C1C] focus:outline-none focus:border-black focus:ring-1 focus:ring-black uppercase"
+                autoFocus
+              />
+              <button
+                type="button"
+                onClick={handleCreateCustomSizeOnTheFly}
+                className="px-3.5 py-2 rounded-lg bg-black text-white text-xs font-semibold cursor-pointer hover:bg-[#1C1B1B]"
+              >
+                Add
+              </button>
+            </div>
+          )}
+        </section>
+
+        {/* 9. CATALOG VISIBILITY */}
+        <section
+          aria-labelledby="section-visibility-heading"
+          className="bg-white border border-[#E2E2E2] rounded-xl p-4"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-col gap-0.5">
+              <h2 id="section-visibility-heading" className="text-[15px] font-semibold text-[#1A1C1C]">
+                Catalog Visibility
+              </h2>
+              <span className="text-xs text-[#5D5F5F]">Show in live store search &amp; listings</span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={formData.active !== false}
+              aria-labelledby="section-visibility-heading"
+              onClick={() => {
+                hasUserEditedRef.current = true;
+                setFormData({ ...formData, active: formData.active === false });
+              }}
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                formData.active !== false ? 'bg-[#0F7B43]' : 'bg-[#E2E2E2]'
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 rounded-full bg-white transition-transform ${
+                  formData.active !== false
+                    ? 'translate-x-5'
+                    : 'translate-x-0.5 border border-[#E2E2E2]'
+                }`}
+              />
+            </button>
+          </div>
+        </section>
+      </form>
+
+      {/* Fixed Bottom Save Bar */}
+      <footer className="fixed bottom-0 inset-x-0 z-30 bg-white border-t border-[#E2E2E2] shadow-lg">
+        <div className="max-w-2xl mx-auto px-4 py-3 flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => handleSubmit()}
+            disabled={isSaving || isOptimizingImages}
+            className="inline-flex items-center justify-center gap-2 w-full px-6 py-3 rounded-lg bg-black text-white hover:bg-[#1C1B1B] text-sm font-semibold transition-colors cursor-pointer disabled:opacity-50"
+          >
+            {isSaving ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Saving Changes...</span>
+              </>
+            ) : (
+              <>
+                <Save className="w-4 h-4" />
+                <span>Save Changes</span>
+              </>
+            )}
+          </button>
+        </div>
+      </footer>
+
+      {/* Exclusive Most Selling Replacement Confirmation Dialog */}
+      {showMostSellingDialog && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="most-selling-dialog-title"
+          aria-describedby="most-selling-dialog-body"
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+        >
+          <div className="rounded-xl bg-white text-[#1A1C1C] border border-[#E2E2E2] p-6 max-w-sm w-full shadow-xl">
+            <header className="flex items-start gap-3 mb-3">
+              <div className="w-9 h-9 rounded-full bg-[#FFEDEB] text-[#930013] flex items-center justify-center shrink-0">
+                <Star className="w-4 h-4 fill-[#930013]" />
+              </div>
+              <h2 id="most-selling-dialog-title" className="text-base font-bold text-[#1A1C1C] pt-1">
+                Replace Most Selling Product
+              </h2>
+            </header>
+
+            <div id="most-selling-dialog-body" className="mb-6 space-y-1.5">
+              <p className="text-sm text-[#1A1C1C]">
+                A Most Selling product already exists. Do you want to replace it?
+              </p>
+              {otherMostSellingProduct && (
+                <p className="text-xs text-[#5D5F5F]">
+                  Currently assigned: <span className="font-semibold text-[#1A1C1C]">{otherMostSellingProduct.name}</span>
+                </p>
+              )}
+            </div>
+
+            <footer className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setShowMostSellingDialog(false)}
+                className="px-4 py-2.5 rounded-lg border border-[#E2E2E2] bg-white text-[#1A1C1C] hover:bg-[#F3F3F3] text-sm font-semibold transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmReplaceMostSelling}
+                className="px-4 py-2.5 rounded-lg bg-[#BB001B] text-white hover:opacity-90 text-sm font-semibold transition-opacity cursor-pointer"
+              >
+                Replace
+              </button>
+            </footer>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Dialog */}
+      {showDeleteDialog && formData.id && onDelete && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="delete-product-dialog-title"
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+        >
+          <div className="rounded-xl bg-white text-[#1A1C1C] border border-[#E2E2E2] p-6 max-w-sm w-full shadow-xl">
+            <h2 id="delete-product-dialog-title" className="text-base font-bold text-[#1A1C1C] mb-2">
+              Delete Product?
+            </h2>
+            <p className="text-sm text-[#5D5F5F] mb-6">
+              Permanently remove &ldquo;{formData.name || 'this product'}&rdquo; from Firestore? Other products will not be affected.
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setShowDeleteDialog(false)}
+                className="px-4 py-2.5 rounded-lg border border-[#E2E2E2] bg-white text-[#1A1C1C] hover:bg-[#F3F3F3] text-sm font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setShowDeleteDialog(false);
+                  await onDelete(formData.id!, formData.name || 'Product');
+                }}
+                className="px-4 py-2.5 rounded-lg bg-[#BA1A1A] text-white hover:opacity-90 text-sm font-semibold cursor-pointer"
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

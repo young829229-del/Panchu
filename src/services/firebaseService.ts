@@ -13,6 +13,7 @@ import {
   where,
   orderBy,
   runTransaction,
+  writeBatch,
   serverTimestamp,
   Timestamp
 } from 'firebase/firestore';
@@ -62,6 +63,10 @@ import {
   optimizeProductImageForFirestore,
   FIRESTORE_SAFE_IMAGE_BUDGET_BYTES
 } from '../utils/imageOptimizer';
+import {
+  resolveStorefrontSectionId,
+  formatGenderTypeLabel
+} from '../utils/storefrontCatalog';
 import { ALL_PRODUCTS } from '../data/products';
 
 export const ADMIN_EMAILS = ['young829229@gmail.com', 'npdraggers111@gmail.com'];
@@ -517,12 +522,34 @@ export function mapFirestoreDataToProduct(id: string, data: Record<string, any>)
     stock,
     featured: Boolean(data.featured),
     bestSelling: Boolean(data.bestSelling),
+    mostSelling: Boolean(data.mostSelling),
     badge: data.badge || undefined,
     active: isActive,
     inStock: data.inStock !== false && hasAnyStock,
     createdAt: data.createdAt,
     updatedAt: data.updatedAt
   };
+}
+
+/**
+ * Finds the currently assigned exclusive Most Selling product in Firestore (optionally excluding a product ID).
+ */
+export async function getCurrentMostSellingProductFromFirestore(
+  excludeProductId?: string
+): Promise<Product | null> {
+  const cleanExclude = (excludeProductId || '').trim();
+  try {
+    const q = query(collection(db, 'products'), where('mostSelling', '==', true));
+    const snap = await getDocs(q);
+    for (const d of snap.docs) {
+      if (cleanExclude && d.id === cleanExclude) continue;
+      return mapFirestoreDataToProduct(d.id, d.data());
+    }
+    return null;
+  } catch (err) {
+    console.warn('Could not look up current Most Selling product:', err);
+    return null;
+  }
 }
 
 /**
@@ -1599,18 +1626,29 @@ export async function saveProductToFirestore(
       );
     }
 
+    const existingData = existingSnap.exists() ? existingSnap.data() : undefined;
+    const isMostSelling = Boolean(productData.mostSelling);
+
     // Prevent duplicate product creation or accidental rename collisions with another existing product
-    const existingOriginalTitle = String(existingSnap.data()?.name || '').trim().toLowerCase();
+    const existingOriginalTitle = String(existingData?.name || '').trim().toLowerCase();
     const shouldCheckDuplicateTitle = isCreating || normalizedTitle !== existingOriginalTitle;
 
-    if (shouldCheckDuplicateTitle) {
+    let otherMostSellingIds: string[] = [];
+
+    if (shouldCheckDuplicateTitle || isMostSelling) {
       const allProductsSnap = await getDocs(collection(db, 'products'));
       let conflictingId = '';
       allProductsSnap.forEach((otherDoc) => {
         if (otherDoc.id === productId) return;
-        const otherTitle = String(otherDoc.data()?.name || '').trim().toLowerCase();
-        if (otherTitle && otherTitle === normalizedTitle) {
-          conflictingId = otherDoc.id;
+        const otherData = otherDoc.data();
+        if (shouldCheckDuplicateTitle) {
+          const otherTitle = String(otherData?.name || '').trim().toLowerCase();
+          if (otherTitle && otherTitle === normalizedTitle) {
+            conflictingId = otherDoc.id;
+          }
+        }
+        if (isMostSelling && Boolean(otherData?.mostSelling)) {
+          otherMostSellingIds.push(otherDoc.id);
         }
       });
 
@@ -1648,22 +1686,36 @@ export async function saveProductToFirestore(
         ? [String(productData.category).trim()]
         : [];
 
-    const primaryCategory = categoriesList[0] || productData.category || 'Tees';
-    const typeLabel = productData.typeLabel?.trim() || 'Unisex';
+    const primaryCategory = categoriesList[0] || productData.category || 'Best Sellers';
+    const normalizedGender =
+      productData.gender === 'male' || productData.gender === 'female' || productData.gender === 'unisex'
+        ? productData.gender
+        : 'unisex';
+    const typeLabel = productData.typeLabel?.trim() || formatGenderTypeLabel(normalizedGender);
+
+    // Safely preserve legacy subtitle/collection fields if existing product already has them
+    const preservedSubtitle =
+      productData.subtitle !== undefined
+        ? String(productData.subtitle).trim()
+        : String(existingData?.subtitle || '').trim();
+    const preservedCollection =
+      productData.collection !== undefined
+        ? String(productData.collection).trim()
+        : String(existingData?.collection || '').trim();
 
     const docData: Record<string, any> = {
       productId,
       name: trimmedTitle,
-      subtitle: productData.subtitle?.trim() || '',
+      subtitle: preservedSubtitle,
       price: Number(productData.price) || 0,
       MRP: Number(productData.MRP || productData.originalPrice) || Number(productData.price) || 0,
       originalPrice: Number(productData.originalPrice || productData.MRP) || Number(productData.price) || 0,
       description: productData.description?.trim() || '',
       category: primaryCategory,
-      categories: categoriesList,
+      categories: categoriesList.length > 0 ? categoriesList : [primaryCategory],
       typeLabel: typeLabel,
-      collection: productData.collection || 'General',
-      gender: productData.gender || 'unisex',
+      collection: preservedCollection,
+      gender: normalizedGender,
       // Avoid duplicating embedded base64 data URLs across image / images / additionalImages
       image: hasEmbeddedDataUrl ? '' : mainImage,
       images: images,
@@ -1672,8 +1724,12 @@ export async function saveProductToFirestore(
       stock: stock,
       featured: Boolean(productData.featured),
       bestSelling:
-        categoriesList.some((c) => c.toLowerCase() === 'best selling') ||
+        categoriesList.some((c) => {
+          const lower = c.toLowerCase();
+          return lower === 'best selling' || lower === 'best sellers';
+        }) ||
         (Array.isArray(productData.categories) ? false : Boolean(productData.bestSelling)),
+      mostSelling: isMostSelling,
       badge: productData.badge?.trim() || '',
       active: productData.active !== false,
       inStock: productData.inStock !== false && anyStock,
@@ -1684,8 +1740,8 @@ export async function saveProductToFirestore(
     };
 
     const previousImages: string[] =
-      existingSnap.exists() && Array.isArray(existingSnap.data()?.images)
-        ? existingSnap.data()!.images
+      existingSnap.exists() && Array.isArray(existingData?.images)
+        ? existingData!.images
         : [];
 
     if (isCreating) {
@@ -1704,10 +1760,70 @@ export async function saveProductToFirestore(
       );
     }
 
-    if (isCreating) {
+    if (isMostSelling && otherMostSellingIds.length > 0) {
+      // Atomically remove previous product(s)' Most Selling designation and assign to this product
+      const batch = writeBatch(db);
+      for (const prevId of otherMostSellingIds) {
+        batch.set(
+          doc(db, 'products', prevId),
+          { mostSelling: false, updatedAt: serverTimestamp() },
+          { merge: true }
+        );
+      }
+      if (isCreating) {
+        batch.set(docRef, docData);
+      } else {
+        batch.set(docRef, docData, { merge: true });
+      }
+      await batch.commit();
+    } else if (isCreating) {
       await setDoc(docRef, docData);
     } else {
       await setDoc(docRef, docData, { merge: true });
+    }
+
+    // Synchronize homepage section placement when product category maps to an existing storefront section
+    const targetSectionId = resolveStorefrontSectionId(primaryCategory);
+    if (targetSectionId) {
+      try {
+        const sectionsRef = doc(db, 'settings', 'homepage_sections');
+        const sectionsSnap = await getDoc(sectionsRef);
+        const currentSections: HomepageSectionPlacement[] =
+          sectionsSnap.exists() && Array.isArray(sectionsSnap.data()?.sections) && sectionsSnap.data()!.sections.length > 0
+            ? sectionsSnap.data()!.sections
+            : DEFAULT_HOMEPAGE_SECTIONS;
+
+        const hasTargetSection = currentSections.some((sec) => sec.id === targetSectionId);
+        if (hasTargetSection) {
+          let changed = false;
+          const nextSections = currentSections.map((sec) => {
+            const ids = Array.isArray(sec.productIds) ? [...sec.productIds] : [];
+            const existsInSec = ids.includes(productId);
+            if (sec.id === targetSectionId) {
+              if (!existsInSec) {
+                changed = true;
+                return { ...sec, productIds: [...ids, productId] };
+              }
+              return sec;
+            } else if (existsInSec) {
+              changed = true;
+              return { ...sec, productIds: ids.filter((id) => id !== productId) };
+            }
+            return sec;
+          });
+
+          if (changed) {
+            await setDoc(
+              sectionsRef,
+              { sections: nextSections, updatedAt: serverTimestamp() },
+              { merge: true }
+            );
+            setHomepageSectionsSync(nextSections);
+          }
+        }
+      } catch (syncErr) {
+        console.warn('Homepage section sync notice:', syncErr);
+      }
     }
 
     // Best-effort cleanup if product previously referenced legacy Storage URLs
@@ -1769,6 +1885,32 @@ export async function deleteProductFromFirestore(productId: string): Promise<voi
     );
 
     await deleteDoc(docRef);
+
+    // Best-effort cleanup of deleted product ID from homepage sections placement
+    try {
+      const sectionsRef = doc(db, 'settings', 'homepage_sections');
+      const sectionsSnap = await getDoc(sectionsRef);
+      if (sectionsSnap.exists() && Array.isArray(sectionsSnap.data()?.sections)) {
+        const currentSections: HomepageSectionPlacement[] = sectionsSnap.data()!.sections;
+        let changed = false;
+        const nextSections = currentSections.map((sec) => {
+          const ids = Array.isArray(sec.productIds) ? sec.productIds : [];
+          if (ids.includes(cleanId)) {
+            changed = true;
+            return { ...sec, productIds: ids.filter((id) => id !== cleanId) };
+          }
+          return sec;
+        });
+        if (changed) {
+          await setDoc(
+            sectionsRef,
+            { sections: nextSections, updatedAt: serverTimestamp() },
+            { merge: true }
+          );
+          setHomepageSectionsSync(nextSections);
+        }
+      }
+    } catch {}
   } catch (error) {
     if (error instanceof ProductValidationError) {
       throw error;

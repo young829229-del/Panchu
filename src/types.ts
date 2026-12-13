@@ -42,6 +42,7 @@ export interface Product {
   stock?: Record<string, number>; // Size-specific stock e.g. { S: 5, M: 8, L: 4, XL: 2 }
   featured?: boolean;
   bestSelling?: boolean;
+  mostSelling?: boolean;
   badge?: string;
   active?: boolean;
   inStock: boolean;

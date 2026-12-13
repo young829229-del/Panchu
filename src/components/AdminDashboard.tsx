@@ -380,14 +380,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     } else {
       setEditingProduct({
         name: '',
-        subtitle: 'PANCHU SIGNATURE DROP 2026',
         price: 1500,
         MRP: 1800,
         originalPrice: 1800,
-        description: 'Heavyweight premium custom combed cotton oversize streetwear silhouette.',
-        category: 'TEES',
-        collection: 'ESSENTIALS',
+        description: '',
+        category: 'Best Sellers',
+        categories: ['Best Sellers'],
         gender: 'unisex',
+        mostSelling: false,
         image: '',
         images: [],
         sizes: ['S', 'M', 'L', 'XL'],
@@ -434,8 +434,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const handleDeleteProduct = async (productId: string, name: string) => {
-    if (window.confirm(`Permanently delete "${name}" from Firebase?`)) {
+  const handleDeleteProduct = async (productId: string, name: string, skipConfirm: boolean = false) => {
+    if (skipConfirm || window.confirm(`Permanently delete "${name}" from Firebase?`)) {
       try {
         await deleteProductFromFirestore(productId);
         setEditingProduct((current) => (current?.id === productId ? null : current));
@@ -887,6 +887,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       <ProductEditorView
         product={editingProduct}
         isNew={isCreatingProduct}
+        products={products}
         onSave={async (updatedProductData, newFiles) => {
           if (isSavingProduct) return;
           setIsSavingProduct(true);
@@ -909,7 +910,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             setIsSavingProduct(false);
           }
         }}
-        onDelete={handleDeleteProduct}
+        onDelete={(id, name) => handleDeleteProduct(id, name, true)}
         onBack={() => {
           setEditingProduct(null);
           setProductSaveError('');
@@ -1087,6 +1088,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <div className="w-full h-full flex items-center justify-center text-stone-400">
                                   <ImageIcon className="w-8 h-8" />
                                 </div>
+                              )}
+                              {product.mostSelling && (
+                                <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-[#BB001B] text-[9px] font-mono font-bold text-white shadow-2xs uppercase">
+                                  Most Selling
+                                </span>
                               )}
                               <span className="absolute top-2 right-2 px-2 py-0.5 rounded-md bg-white/90 text-[9px] font-mono font-bold text-stone-800 shadow-2xs">
                                 {totalStock} in Stock

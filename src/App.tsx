@@ -30,6 +30,7 @@ import {
   getActiveCustomer,
   purgeAdminFromStorage
 } from './services/customerStorage';
+import { getFeaturedHeroProduct } from './utils/storefrontCatalog';
 
 const CART_STORAGE_KEY = 'panchu_cart_items';
 
@@ -224,9 +225,9 @@ export default function App() {
         });
       }
     } else {
-      // Preload the default featured products for male and female
-      const defaultMale = products.find(p => p.gender === 'male');
-      const defaultFemale = products.find(p => p.gender === 'female');
+      // Preload the default featured / Most Selling products for male and female
+      const defaultMale = getFeaturedHeroProduct(products, 'male');
+      const defaultFemale = getFeaturedHeroProduct(products, 'female');
       if (defaultMale?.image) priorityImages.push(defaultMale.image);
       if (defaultFemale?.image) priorityImages.push(defaultFemale.image);
     }

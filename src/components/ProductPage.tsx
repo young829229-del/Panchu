@@ -17,6 +17,12 @@ import {
   subscribeHomepageSections
 } from '../services/firebaseService';
 import { triggerCartFlyAnimation } from '../utils/cartFlyAnimation';
+import {
+  getProductsForStorefrontSection,
+  getFeaturedHeroProduct,
+  isProductVisibleForGender,
+  StorefrontGender
+} from '../utils/storefrontCatalog';
 
 interface ProductPageProps {
   onAddToCart: (product: Product, size: string, quantity: number) => void;
@@ -48,6 +54,7 @@ export const ProductPage: React.FC<ProductPageProps> = ({
   onOpenTrackOrder
 }) => {
   const isDark = theme === 'dark';
+  const activeGender: StorefrontGender = gender === 'female' ? 'female' : 'male';
 
   const [sections, setSections] = useState<HomepageSectionPlacement[]>(() =>
     getHomepageSectionsSync()
@@ -62,36 +69,56 @@ export const ProductPage: React.FC<ProductPageProps> = ({
     return () => unsub();
   }, []);
 
+  const hasLiveProducts = Boolean(products && products.length > 0);
   const currentAllProducts = useMemo(() => {
-    return products && products.length > 0 ? products : ALL_PRODUCTS;
-  }, [products]);
+    return hasLiveProducts ? products! : ALL_PRODUCTS;
+  }, [hasLiveProducts, products]);
 
   const currentMaleProducts = useMemo(() => {
-    const list = currentAllProducts.filter(p => p.gender === 'male' || p.gender === 'unisex');
+    const list = currentAllProducts.filter((p) => isProductVisibleForGender(p, 'male'));
+    if (hasLiveProducts) return list;
     return list.length > 0 ? list : MALE_PRODUCTS;
-  }, [currentAllProducts]);
+  }, [currentAllProducts, hasLiveProducts]);
 
   const currentFemaleProducts = useMemo(() => {
-    const list = currentAllProducts.filter(p => p.gender === 'female' || p.gender === 'unisex');
+    const list = currentAllProducts.filter((p) => isProductVisibleForGender(p, 'female'));
+    if (hasLiveProducts) return list;
     return list.length > 0 ? list : FEMALE_PRODUCTS;
-  }, [currentAllProducts]);
+  }, [currentAllProducts, hasLiveProducts]);
 
   // Dedicated match partner placement
   const matchPartnerSection = useMemo(() => {
-    return sections.find(s => s.id === 'match-partner');
+    return sections.find((s) => s.id === 'match-partner');
   }, [sections]);
+
+  const matchPartnerProducts = useMemo(() => {
+    if (!matchPartnerSection) return [];
+    return getProductsForStorefrontSection(
+      matchPartnerSection,
+      currentAllProducts,
+      activeGender,
+      sections
+    );
+  }, [matchPartnerSection, currentAllProducts, activeGender, sections]);
 
   // Collection sections below the featured sections
   const collectionSections = useMemo(() => {
-    return sections.filter(s => s.id !== 'match-partner');
+    return sections.filter((s) => s.id !== 'match-partner');
   }, [sections]);
 
-  // Filter products for each section based strictly on admin-controlled placement
+  // Filter products for each section based strictly on storefront gender & selected category
   const getProductsForSection = (sec: HomepageSectionPlacement) => {
-    return sec.productIds
-      .map(id => currentAllProducts.find(p => p.id === id || p.productId === id))
-      .filter((p): p is Product => Boolean(p));
+    return getProductsForStorefrontSection(sec, currentAllProducts, activeGender, sections);
   };
+
+  const defaultFeaturedProduct = useMemo(() => {
+    return (
+      getFeaturedHeroProduct(currentAllProducts, activeGender) ||
+      (activeGender === 'female' ? currentFemaleProducts[0] : currentMaleProducts[0]) ||
+      currentAllProducts[0] ||
+      ALL_PRODUCTS[0]
+    );
+  }, [currentAllProducts, activeGender, currentFemaleProducts, currentMaleProducts]);
 
   // Active top featured product
   const [selectedProduct, setSelectedProduct] = useState<Product>(() => {
@@ -106,12 +133,12 @@ export const ProductPage: React.FC<ProductPageProps> = ({
       }
       if (urlId) {
         const match = currentAllProducts.find(
-          p => p.id === urlId || p.id.toLowerCase() === urlId.toLowerCase()
+          (p) => p.id === urlId || p.id.toLowerCase() === urlId.toLowerCase()
         );
         if (match) return match;
       }
     }
-    return gender === 'female' ? currentFemaleProducts[0] : currentMaleProducts[0];
+    return defaultFeaturedProduct;
   });
 
   const [activeImageIndex, setActiveImageIndex] = useState<number>(0);
@@ -119,23 +146,25 @@ export const ProductPage: React.FC<ProductPageProps> = ({
   const [quantity, setQuantity] = useState<number>(1);
   const [isAdded, setIsAdded] = useState<boolean>(false);
 
-  // Automatically update featured main product when gender changes or products load
+  // Automatically update featured main product when gender changes, Most Selling changes, or products update
   useEffect(() => {
-    const hasUrlProduct = typeof window !== 'undefined' && (
-      window.location.pathname.startsWith('/product/') || 
-      new URLSearchParams(window.location.search).has('product')
-    );
-    if (!hasUrlProduct) {
-      const defaultProduct = gender === 'female' ? currentFemaleProducts[0] : currentMaleProducts[0];
-      if (defaultProduct) {
-        setSelectedProduct(defaultProduct);
-        setActiveImageIndex(0);
-        setSelectedSize(defaultProduct.sizes?.[0] || 'M');
-        setQuantity(1);
-        setIsAdded(false);
-      }
+    const hasUrlProduct =
+      typeof window !== 'undefined' &&
+      (window.location.pathname.startsWith('/product/') ||
+        new URLSearchParams(window.location.search).has('product'));
+    if (!hasUrlProduct && defaultFeaturedProduct) {
+      setSelectedProduct((prev) => {
+        const isDifferentProduct = prev?.id !== defaultFeaturedProduct.id;
+        if (isDifferentProduct) {
+          setActiveImageIndex(0);
+          setSelectedSize(defaultFeaturedProduct.sizes?.[0] || 'M');
+          setQuantity(1);
+          setIsAdded(false);
+        }
+        return defaultFeaturedProduct;
+      });
     }
-  }, [gender, currentFemaleProducts, currentMaleProducts]);
+  }, [defaultFeaturedProduct]);
 
   // Gallery Images array
   const galleryImages = useMemo(() => {
@@ -413,6 +442,7 @@ export const ProductPage: React.FC<ProductPageProps> = ({
         theme={theme}
         gender={gender}
         productIds={matchPartnerSection?.productIds}
+        resolvedProducts={matchPartnerProducts}
         products={currentAllProducts}
       />
 
