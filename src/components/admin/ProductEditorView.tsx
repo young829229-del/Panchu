@@ -108,6 +108,23 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
   const [error, setError] = useState<string>(initialError || '');
   const [saveSuccess, setSaveSuccess] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const previewUrlsRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    if (initialError) {
+      setError(initialError);
+    }
+  }, [initialError]);
+
+  useEffect(() => {
+    previewUrlsRef.current = imagePreviewUrls;
+  }, [imagePreviewUrls]);
+
+  useEffect(() => {
+    return () => {
+      previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, []);
 
   const totalStock = Object.values(formData.stock || {}).reduce<number>(
     (acc, val) => acc + Number(val || 0),
@@ -121,10 +138,41 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
-      const files = Array.from(e.target.files);
-      setNewImageFiles((prev) => [...prev, ...files]);
-      const previews = files.map((file) => URL.createObjectURL(file as Blob));
-      setImagePreviewUrls((prev) => [...prev, ...previews]);
+      const files: File[] = Array.from(e.target.files);
+      const validFiles: File[] = [];
+      const previews: string[] = [];
+
+      for (const file of files) {
+        const ext = file.name.split('.').pop()?.toLowerCase() || '';
+        const hasValidImageMime =
+          file.type.toLowerCase().startsWith('image/') ||
+          ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'heic', 'heif'].includes(ext);
+
+        if (!hasValidImageMime) {
+          setError(`[storage/invalid-argument] File "${file.name}" is not a supported image format.`);
+          continue;
+        }
+        if (file.size <= 0) {
+          setError(`[storage/invalid-argument] File "${file.name}" is empty.`);
+          continue;
+        }
+        if (file.size > 10 * 1024 * 1024) {
+          setError(
+            `[storage/invalid-argument] Image "${file.name}" (${(file.size / (1024 * 1024)).toFixed(2)} MB) exceeds the 10 MB limit.`
+          );
+          continue;
+        }
+
+        validFiles.push(file);
+        previews.push(URL.createObjectURL(file as Blob));
+      }
+
+      if (validFiles.length > 0) {
+        setError('');
+        setNewImageFiles((prev) => [...prev, ...validFiles]);
+        setImagePreviewUrls((prev) => [...prev, ...previews]);
+      }
+      e.target.value = '';
     }
   };
 
@@ -139,6 +187,10 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
   };
 
   const handleRemoveNewImage = (idxToRemove: number) => {
+    const urlToRevoke = imagePreviewUrls[idxToRemove];
+    if (urlToRevoke) {
+      URL.revokeObjectURL(urlToRevoke);
+    }
     setNewImageFiles((prev) => prev.filter((_, idx) => idx !== idxToRemove));
     setImagePreviewUrls((prev) => prev.filter((_, idx) => idx !== idxToRemove));
   };
@@ -240,7 +292,12 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
         setSaveSuccess(false);
       }, 3000);
     } catch (err: any) {
-      setError(err.message || 'Failed to save product to Firebase');
+      const codePrefix =
+        err?.code && typeof err.code === 'string' && !String(err?.message || '').includes(err.code)
+          ? `[${err.code}] `
+          : '';
+      setError(`${codePrefix}${err?.message || 'Failed to save product to Firebase'}`);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 
@@ -325,9 +382,12 @@ export const ProductEditorView: React.FC<ProductEditorViewProps> = ({
         
         {/* Banner Alerts */}
         {error && (
-          <div className="mb-6 p-4 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-3">
-            <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
-            <span>{error}</span>
+          <div className="mb-6 p-4 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-start gap-3">
+            <AlertCircle className="w-4 h-4 shrink-0 text-red-600 mt-0.5" />
+            <div className="space-y-1 min-w-0">
+              <div className="font-bold text-red-900">Product Save / Image Upload Error</div>
+              <p className="font-mono text-[11px] break-words leading-relaxed">{error}</p>
+            </div>
           </div>
         )}
 

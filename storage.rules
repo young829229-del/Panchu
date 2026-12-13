@@ -1,22 +1,47 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
+    function isAuthorizedAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && (
+          request.auth.token.admin == true ||
+          (
+            request.auth.token.email is string &&
+            request.auth.token.email.lower() in [
+              'young829229@gmail.com',
+              'npdraggers111@gmail.com'
+            ]
+          )
+        );
+    }
+
+    function isValidAdminImageUpload() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType != null
+        && request.resource.contentType.matches('image/.*');
+    }
+
     match /banners/{allPaths=**} {
       allow read: if true;
-      allow write: if request.auth != null && (
-        request.auth.token.email == 'young829229@gmail.com' ||
-        request.auth.token.email == 'npdraggers111@gmail.com' ||
-        request.auth.token.admin == true
-      );
+      allow create, update: if isAuthorizedAdmin() && isValidAdminImageUpload();
+      allow delete: if isAuthorizedAdmin();
     }
+
     match /products/{allPaths=**} {
       allow read: if true;
-      allow write: if request.auth != null && (
-        request.auth.token.email == 'young829229@gmail.com' ||
-        request.auth.token.email == 'npdraggers111@gmail.com' ||
-        request.auth.token.admin == true
-      );
+      allow create, update: if isAuthorizedAdmin() && isValidAdminImageUpload();
+      allow delete: if isAuthorizedAdmin();
     }
+
+    match /settings/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isAuthorizedAdmin() && isValidAdminImageUpload();
+      allow delete: if isAuthorizedAdmin();
+    }
+
     match /{allPaths=**} {
       allow read, write: if false;
     }

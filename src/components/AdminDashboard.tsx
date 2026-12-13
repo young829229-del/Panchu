@@ -9,7 +9,15 @@ import {
   GoogleAuthProvider,
   User
 } from 'firebase/auth';
-import { auth, googleProvider, db, storage, app } from '../firebase';
+import {
+  auth,
+  googleProvider,
+  db,
+  storage,
+  app,
+  getConfiguredStorageBucket,
+  getConfiguredProjectId
+} from '../firebase';
 import { ref, uploadBytes, uploadBytesResumable, getDownloadURL, deleteObject } from 'firebase/storage';
 import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import {
@@ -22,6 +30,7 @@ import {
   addAdminUser,
   fetchAllAdmins,
   seedInitialProductsIfEmpty,
+  probeStorageBucketStatus,
   ADMIN_EMAILS,
   ADMIN_EMAIL_PRIMARY
 } from '../services/firebaseService';
@@ -207,6 +216,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
     console.groupEnd();
 
+    // Verify whether the configured Firebase Storage bucket actually exists & responds
+    probeStorageBucketStatus(getConfiguredStorageBucket())
+      .then((probe) => {
+        if (!probe.exists) {
+          console.error('[Firebase Storage Bucket Probe]', probe);
+        } else {
+          console.log('[Firebase Storage Bucket Probe]', probe);
+        }
+      })
+      .catch(() => {});
+
     return diagnostics;
   };
 
@@ -358,8 +378,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         category: 'TEES',
         collection: 'ESSENTIALS',
         gender: 'unisex',
-        image: 'https://i.ibb.co/pvDTJ7j4/snaptik-app-7647506153697447189-slide-1.jpg',
-        images: ['https://i.ibb.co/pvDTJ7j4/snaptik-app-7647506153697447189-slide-1.jpg'],
+        image: '',
+        images: [],
         sizes: ['S', 'M', 'L', 'XL'],
         stock: { S: 10, M: 15, L: 15, XL: 8 },
         active: true,
@@ -508,8 +528,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
     const timestamp = Date.now();
     const storagePath = `banners/${gender}_hero_${timestamp}_${cleanName}`;
-    const storageBucket = storage.app.options.storageBucket || 'gen-lang-client-0600433059.firebasestorage.app';
-    const projectId = storage.app.options.projectId || 'ai-studio-offwhiteparadise-e79d13d5-a99b-4d72-81cd-5942898df393';
+    const storageBucket = getConfiguredStorageBucket() || storage.app.options.storageBucket || 'gen-lang-client-0600433059.firebasestorage.app';
+    const projectId = getConfiguredProjectId() || storage.app.options.projectId || 'gen-lang-client-0600433059';
 
     console.log('[Banner Upload Stage 2: Storage Path Preparation]', {
       gender,

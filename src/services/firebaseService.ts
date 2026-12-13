@@ -15,8 +15,23 @@ import {
   serverTimestamp,
   Timestamp
 } from 'firebase/firestore';
-import { ref, uploadBytes, uploadBytesResumable, getDownloadURL, deleteObject } from 'firebase/storage';
-import { db, storage, auth, handleFirestoreError, OperationType } from '../firebase';
+import {
+  ref,
+  uploadBytes,
+  uploadBytesResumable,
+  getDownloadURL,
+  deleteObject,
+  UploadMetadata
+} from 'firebase/storage';
+import {
+  db,
+  storage,
+  auth,
+  handleFirestoreError,
+  OperationType,
+  getConfiguredStorageBucket,
+  getConfiguredProjectId
+} from '../firebase';
 import {
   Product,
   Order,
@@ -1062,30 +1077,389 @@ export async function updateOrderStatus(orderDocId: string, status: OrderStatus)
   }
 }
 
+export interface StorageBucketProbeResult {
+  bucket: string;
+  projectId: string;
+  exists: boolean;
+  accessible: boolean;
+  httpStatus: number | null;
+  code: string | null;
+  details: string;
+}
+
+export class FirebaseStorageUploadError extends Error {
+  code: string;
+  rawCode: string;
+  bucket: string;
+  storagePath: string;
+  serverResponse?: string;
+  isStorageError = true;
+
+  constructor(params: {
+    code: string;
+    rawCode: string;
+    message: string;
+    bucket: string;
+    storagePath: string;
+    serverResponse?: string;
+  }) {
+    super(params.message);
+    this.name = 'FirebaseStorageUploadError';
+    this.code = params.code;
+    this.rawCode = params.rawCode;
+    this.bucket = params.bucket;
+    this.storagePath = params.storagePath;
+    this.serverResponse = params.serverResponse;
+  }
+}
+
+const IMAGE_EXTENSION_MIME_MAP: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  avif: 'image/avif',
+  heic: 'image/heic',
+  heif: 'image/heif'
+};
+
+const MAX_PRODUCT_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+function resolveImageContentType(file: File): string | null {
+  if (file.type && file.type.toLowerCase().startsWith('image/')) {
+    return file.type;
+  }
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  return IMAGE_EXTENSION_MIME_MAP[ext] || null;
+}
+
+function isFirebaseStorageUrlForProject(url: string, bucket: string): boolean {
+  if (!url || typeof url !== 'string') return false;
+  if (url.startsWith('gs://')) return true;
+  if (url.includes('firebasestorage.googleapis.com/') && (!bucket || url.includes(bucket))) {
+    return true;
+  }
+  return false;
+}
+
 /**
- * Upload multiple product images to Firebase Storage
+ * Probes Firebase Storage REST endpoint to determine whether the configured bucket
+ * exists and is reachable (HTTP 404 => bucket not provisioned; 200/401/403 => bucket exists).
+ */
+export async function probeStorageBucketStatus(
+  overrideBucket?: string
+): Promise<StorageBucketProbeResult> {
+  const bucket = (overrideBucket || getConfiguredStorageBucket() || '').replace(/^gs:\/\//i, '');
+  const projectId = getConfiguredProjectId();
+
+  if (!bucket) {
+    return {
+      bucket: '',
+      projectId,
+      exists: false,
+      accessible: false,
+      httpStatus: null,
+      code: 'storage/invalid-bucket',
+      details: 'No Firebase storageBucket is configured in firebase-applet-config.json.'
+    };
+  }
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId =
+    controller && typeof window !== 'undefined'
+      ? window.setTimeout(() => controller.abort(), 4000)
+      : null;
+
+  try {
+    const response = await fetch(
+      `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(bucket)}/o?maxResults=1`,
+      {
+        method: 'GET',
+        signal: controller?.signal
+      }
+    );
+
+    if (response.status === 404) {
+      return {
+        bucket,
+        projectId,
+        exists: false,
+        accessible: false,
+        httpStatus: 404,
+        code: 'storage/bucket-not-found',
+        details: `Bucket "${bucket}" returned HTTP 404 (Not Found). Firebase Storage has not been enabled/provisioned yet for project "${projectId}".`
+      };
+    }
+
+    if (response.status === 401 || response.status === 403) {
+      return {
+        bucket,
+        projectId,
+        exists: true,
+        accessible: false,
+        httpStatus: response.status,
+        code: response.status === 401 ? 'storage/unauthenticated' : 'storage/unauthorized',
+        details: `Bucket "${bucket}" exists (HTTP ${response.status}). Write access is protected by Firebase Storage Security Rules.`
+      };
+    }
+
+    return {
+      bucket,
+      projectId,
+      exists: response.ok,
+      accessible: response.ok,
+      httpStatus: response.status,
+      code: response.ok ? null : 'storage/unknown',
+      details: response.ok
+        ? `Bucket "${bucket}" exists and responded HTTP ${response.status}.`
+        : `Bucket "${bucket}" responded HTTP ${response.status}.`
+    };
+  } catch (err: any) {
+    return {
+      bucket,
+      projectId,
+      exists: false,
+      accessible: false,
+      httpStatus: null,
+      code: 'storage/network-error',
+      details: `Could not reach Firebase Storage endpoint for "${bucket}": ${err?.message || String(err)}`
+    };
+  } finally {
+    if (timeoutId !== null && typeof window !== 'undefined') {
+      window.clearTimeout(timeoutId);
+    }
+  }
+}
+
+async function buildMeaningfulStorageError(
+  rawError: any,
+  bucket: string,
+  storagePath: string
+): Promise<FirebaseStorageUploadError> {
+  if (rawError instanceof FirebaseStorageUploadError) {
+    return rawError;
+  }
+
+  const rawCode = String(rawError?.code || 'storage/unknown');
+  const serverResponseRaw =
+    rawError?.serverResponse ??
+    rawError?.customData?.serverResponse ??
+    undefined;
+  const serverResponseStr =
+    typeof serverResponseRaw === 'string'
+      ? serverResponseRaw
+      : serverResponseRaw
+        ? JSON.stringify(serverResponseRaw)
+        : '';
+
+  const projectId = getConfiguredProjectId();
+  const authEmail = auth.currentUser?.email || 'not signed in';
+  let resolvedCode = rawCode;
+  let message = rawError?.message || 'Firebase Storage upload failed.';
+
+  const combinedText = `${rawCode} ${message} ${serverResponseStr}`.toLowerCase();
+
+  // Distinguish true 404 missing bucket from generic storage/unknown
+  if (
+    rawCode === 'storage/bucket-not-found' ||
+    rawCode === 'storage/project-not-found' ||
+    combinedText.includes('does not exist') ||
+    combinedText.includes('"code": 404') ||
+    combinedText.includes('"code":404')
+  ) {
+    resolvedCode = 'storage/bucket-not-found';
+  } else if (rawCode === 'storage/unknown' || rawCode === 'storage/retry-limit-exceeded') {
+    const probe = await probeStorageBucketStatus(bucket);
+    if (probe.httpStatus === 404 || probe.code === 'storage/bucket-not-found') {
+      resolvedCode = 'storage/bucket-not-found';
+    } else if (probe.httpStatus === 403) {
+      resolvedCode = 'storage/unauthorized';
+    } else if (probe.httpStatus === 401) {
+      resolvedCode = 'storage/unauthenticated';
+    }
+  }
+
+  switch (resolvedCode) {
+    case 'storage/bucket-not-found':
+      message = `[${resolvedCode}] Firebase Storage bucket "${bucket}" does not exist (HTTP 404). Enable Firebase Storage in Firebase Console for project "${projectId}" and deploy storage.rules before uploading product images.`;
+      break;
+    case 'storage/unauthorized':
+      message = `[${resolvedCode}] Permission denied writing to "${storagePath}" in bucket "${bucket}". Signed-in user "${authEmail}" was rejected by Firebase Storage Security Rules.`;
+      break;
+    case 'storage/unauthenticated':
+      message = `[${resolvedCode}] Admin authentication required to upload images to "${storagePath}". Sign in with an authorized Google admin account and retry.`;
+      break;
+    case 'storage/quota-exceeded':
+      message = `[${resolvedCode}] Firebase Storage quota exceeded for bucket "${bucket}".`;
+      break;
+    case 'storage/retry-limit-exceeded':
+      message = `[${resolvedCode}] Upload to "${storagePath}" timed out after retrying against bucket "${bucket}". Check network/CORS configuration or bucket availability.`;
+      break;
+    case 'storage/canceled':
+      message = `[${resolvedCode}] Image upload to "${storagePath}" was canceled.`;
+      break;
+    case 'storage/invalid-argument':
+      message = `[${resolvedCode}] Invalid file or metadata supplied for "${storagePath}".`;
+      break;
+    default:
+      message = `[${resolvedCode}] ${rawError?.message || 'Firebase Storage upload failed.'}${
+        serverResponseStr ? ` Server response: ${serverResponseStr}` : ''
+      }`;
+      break;
+  }
+
+  console.error('[Firebase Storage Upload Error]', {
+    resolvedCode,
+    rawCode,
+    bucket,
+    projectId,
+    storagePath,
+    authUid: auth.currentUser?.uid || null,
+    authEmail: auth.currentUser?.email || null,
+    emailVerified: auth.currentUser?.emailVerified ?? false,
+    serverResponse: serverResponseStr || null,
+    rawMessage: rawError?.message
+  });
+
+  return new FirebaseStorageUploadError({
+    code: resolvedCode,
+    rawCode,
+    message,
+    bucket,
+    storagePath,
+    serverResponse: serverResponseStr || undefined
+  });
+}
+
+/**
+ * Upload multiple product images to Firebase Storage under products/{productId}/
+ * with Google admin auth verification, image validation, upload metadata,
+ * download URL verification, and meaningful Storage error diagnostics.
  */
 export async function uploadProductImages(
   productId: string,
   files: File[]
 ): Promise<string[]> {
+  if (!files || files.length === 0) {
+    return [];
+  }
+
+  const bucket = getConfiguredStorageBucket();
+  const user = auth.currentUser;
+
+  if (!user) {
+    throw new FirebaseStorageUploadError({
+      code: 'storage/unauthenticated',
+      rawCode: 'storage/unauthenticated',
+      message: '[storage/unauthenticated] You must be signed in with an authorized Google admin account to upload product images.',
+      bucket,
+      storagePath: `products/${productId}`
+    });
+  }
+
+  if (!user.emailVerified) {
+    throw new FirebaseStorageUploadError({
+      code: 'storage/unauthorized',
+      rawCode: 'storage/unauthorized',
+      message: `[storage/unauthorized] Google account email "${user.email || user.uid}" is not verified.`,
+      bucket,
+      storagePath: `products/${productId}`
+    });
+  }
+
+  // Ensure a fresh Firebase Auth ID token is ready for Storage HTTP requests
+  try {
+    await user.getIdToken();
+  } catch (tokenErr: any) {
+    throw new FirebaseStorageUploadError({
+      code: 'storage/unauthenticated',
+      rawCode: String(tokenErr?.code || 'storage/unauthenticated'),
+      message: `[storage/unauthenticated] Failed to obtain Firebase Auth ID token: ${tokenErr?.message || tokenErr}`,
+      bucket,
+      storagePath: `products/${productId}`
+    });
+  }
+
   const uploadedUrls: string[] = [];
 
-  for (const file of files) {
-    const cleanFileName = file.name.replace(/[^a-zA-Z0-9.-]/g, '_');
-    const storagePath = `products/${productId}/${Date.now()}_${cleanFileName}`;
+  for (let idx = 0; idx < files.length; idx++) {
+    const file = files[idx];
+    const cleanFileName = (file.name || `image_${idx}.jpg`).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const storagePath = `products/${productId}/${Date.now()}_${idx}_${cleanFileName}`;
+
+    if (!(file instanceof File) || file.size <= 0) {
+      throw new FirebaseStorageUploadError({
+        code: 'storage/invalid-argument',
+        rawCode: 'storage/invalid-argument',
+        message: `[storage/invalid-argument] Selected file "${file?.name || 'unknown'}" is empty or invalid.`,
+        bucket,
+        storagePath
+      });
+    }
+
+    if (file.size > MAX_PRODUCT_IMAGE_BYTES) {
+      throw new FirebaseStorageUploadError({
+        code: 'storage/invalid-argument',
+        rawCode: 'storage/invalid-argument',
+        message: `[storage/invalid-argument] Image "${file.name}" (${(file.size / (1024 * 1024)).toFixed(2)} MB) exceeds the 10 MB upload limit.`,
+        bucket,
+        storagePath
+      });
+    }
+
+    const contentType = resolveImageContentType(file);
+    if (!contentType) {
+      throw new FirebaseStorageUploadError({
+        code: 'storage/invalid-argument',
+        rawCode: 'storage/invalid-argument',
+        message: `[storage/invalid-argument] File "${file.name}" (${file.type || 'unknown type'}) is not a supported image format (JPG, PNG, WEBP, GIF, AVIF).`,
+        bucket,
+        storagePath
+      });
+    }
+
+    const metadata: UploadMetadata = {
+      contentType,
+      cacheControl: 'public, max-age=31536000',
+      customMetadata: {
+        productId,
+        originalName: file.name,
+        uploadedAt: new Date().toISOString(),
+        uploaderUid: user.uid,
+        uploaderEmail: user.email || ''
+      }
+    };
+
     const storageRef = ref(storage, storagePath);
 
-    await uploadBytes(storageRef, file);
-    const downloadUrl = await getDownloadURL(storageRef);
-    uploadedUrls.push(downloadUrl);
+    try {
+      const uploadResult = await uploadBytes(storageRef, file, metadata);
+      const downloadUrl = await getDownloadURL(uploadResult.ref);
+
+      if (!downloadUrl || typeof downloadUrl !== 'string' || !downloadUrl.startsWith('http')) {
+        throw new FirebaseStorageUploadError({
+          code: 'storage/invalid-url',
+          rawCode: 'storage/invalid-url',
+          message: `[storage/invalid-url] Upload completed for "${storagePath}", but Firebase Storage did not return a valid download URL.`,
+          bucket,
+          storagePath
+        });
+      }
+
+      uploadedUrls.push(downloadUrl);
+    } catch (uploadErr: any) {
+      throw await buildMeaningfulStorageError(uploadErr, bucket, storagePath);
+    }
   }
 
   return uploadedUrls;
 }
 
 /**
- * Save / Update Product in Firestore
+ * Save / Update Product in Firestore.
+ * Product image uploads execute prior to Firestore persistence so Storage errors surface
+ * with their real Firebase Storage error code instead of being wrapped as Firestore errors.
  */
 export async function saveProductToFirestore(
   productData: Partial<Product>,
@@ -1094,15 +1468,17 @@ export async function saveProductToFirestore(
   const productId = productData.id || productData.productId || doc(collection(db, 'products')).id;
   const path = `products/${productId}`;
 
+  let images = Array.isArray(productData.images)
+    ? productData.images.filter((url): url is string => typeof url === 'string' && url.trim().length > 0)
+    : [];
+
+  // 1. Upload new image files to Firebase Storage first (surfaces real Storage errors cleanly)
+  if (newImageFiles && newImageFiles.length > 0) {
+    const newUrls = await uploadProductImages(productId, newImageFiles);
+    images = [...images, ...newUrls];
+  }
+
   try {
-    let images = Array.isArray(productData.images) ? [...productData.images] : [];
-
-    // Upload new image files if provided
-    if (newImageFiles && newImageFiles.length > 0) {
-      const newUrls = await uploadProductImages(productId, newImageFiles);
-      images = [...images, ...newUrls];
-    }
-
     const mainImage = images[0] || productData.image || '';
 
     // Standardize sizes and stock
@@ -1156,12 +1532,29 @@ export async function saveProductToFirestore(
 
     const docRef = doc(db, 'products', productId);
     const existingSnap = await getDoc(docRef);
+    const previousImages: string[] = existingSnap.exists() && Array.isArray(existingSnap.data()?.images)
+      ? existingSnap.data()!.images
+      : [];
 
     if (!existingSnap.exists()) {
       docData.createdAt = serverTimestamp();
     }
 
     await setDoc(docRef, docData, { merge: true });
+
+    // Best-effort cleanup of removed Firebase Storage images when editing a product
+    const bucket = getConfiguredStorageBucket();
+    const removedStorageUrls = previousImages.filter(
+      (oldUrl) =>
+        !images.includes(oldUrl) &&
+        isFirebaseStorageUrlForProject(oldUrl, bucket)
+    );
+    if (removedStorageUrls.length > 0) {
+      Promise.allSettled(
+        removedStorageUrls.map((oldUrl) => deleteObject(ref(storage, oldUrl)))
+      ).catch(() => {});
+    }
+
     return productId;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -1170,15 +1563,42 @@ export async function saveProductToFirestore(
 }
 
 /**
- * Delete / Deactivate Product
+ * Delete Product from Firestore and clean up any associated Firebase Storage product images
  */
 export async function deleteProductFromFirestore(productId: string): Promise<void> {
   const path = `products/${productId}`;
+  const bucket = getConfiguredStorageBucket();
+  let storageUrlsToDelete: string[] = [];
+
   try {
     const docRef = doc(db, 'products', productId);
+    const existingSnap = await getDoc(docRef);
+    if (existingSnap.exists()) {
+      const data = existingSnap.data();
+      const rawUrls = [
+        ...(Array.isArray(data?.images) ? data.images : []),
+        ...(Array.isArray(data?.additionalImages) ? data.additionalImages : []),
+        data?.image
+      ];
+      storageUrlsToDelete = Array.from(
+        new Set(
+          rawUrls.filter(
+            (u): u is string =>
+              typeof u === 'string' && isFirebaseStorageUrlForProject(u, bucket)
+          )
+        )
+      );
+    }
+
     await deleteDoc(docRef);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+
+  if (storageUrlsToDelete.length > 0) {
+    await Promise.allSettled(
+      storageUrlsToDelete.map((url) => deleteObject(ref(storage, url)))
+    );
   }
 }
 

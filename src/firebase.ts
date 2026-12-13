@@ -53,12 +53,37 @@ function createFirestore() {
 
 export const db = createFirestore();
 
-// Initialize Firebase Storage
-export const storage = getStorage(app);
+function normalizeBucketName(rawBucket: unknown, projectId: unknown): string {
+  const bucketStr = typeof rawBucket === 'string' ? rawBucket.trim() : '';
+  if (bucketStr) {
+    return bucketStr.replace(/^gs:\/\//i, '').replace(/\/+$/, '');
+  }
+  const pid = typeof projectId === 'string' ? projectId.trim() : '';
+  return pid ? `${pid}.firebasestorage.app` : '';
+}
+
+const resolvedStorageBucket = normalizeBucketName(
+  firebaseConfig.storageBucket,
+  firebaseConfig.projectId
+);
+
+export function getConfiguredStorageBucket(): string {
+  return resolvedStorageBucket || (app.options.storageBucket || '').replace(/^gs:\/\//i, '');
+}
+
+export function getConfiguredProjectId(): string {
+  return String(firebaseConfig.projectId || app.options.projectId || '');
+}
+
+// Initialize Firebase Storage bound explicitly to the configured bucket
+export const storage = resolvedStorageBucket
+  ? getStorage(app, `gs://${resolvedStorageBucket}`)
+  : getStorage(app);
+
 try {
-  // Lower retry time to fail-fast on unprovisioned/404 buckets without silent hangs
-  storage.maxUploadRetryTime = 3000;
-  storage.maxOperationRetryTime = 3000;
+  // Balanced timeouts: enough for legitimate product uploads while avoiding multi-minute hangs
+  storage.maxUploadRetryTime = 15000;
+  storage.maxOperationRetryTime = 10000;
 } catch (e) {
   console.debug('Storage retry time config notice:', e);
 }
