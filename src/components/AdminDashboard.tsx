@@ -58,6 +58,7 @@ import { HomepagePlacementView } from './admin/HomepagePlacementView';
 import { CustomerDataView } from './admin/CustomerDataView';
 import { SocialsAndContactView } from './admin/SocialsAndContactView';
 import { AdditionalOptionsView } from './admin/AdditionalOptionsView';
+import { RatioProductPageView } from './admin/RatioProductPageView';
 import { optimizeImageForDurableStore } from '../utils/imageOptimizer';
 
 import {
@@ -143,27 +144,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [productFeedback, setProductFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const productRatio = useProductImageRatio();
-  const [tempRatioWidth, setTempRatioWidth] = useState<number>(1000);
-  const [tempRatioHeight, setTempRatioHeight] = useState<number>(1000);
-
-  useEffect(() => {
-    if (productRatio) {
-      setTempRatioWidth(productRatio.width);
-      setTempRatioHeight(productRatio.height);
-    }
-  }, [productRatio]);
-
-  const handleSaveProductRatio = async () => {
-    try {
-      const w = Number(tempRatioWidth) || 1000;
-      const h = Number(tempRatioHeight) || 1000;
-      const ratioName = w === h ? '1:1 (Square)' : `${w}:${h}`;
-      await updateProductImageRatio({ width: w, height: h, ratioName });
-      setProductFeedback({ type: 'success', message: 'Product image ratio settings saved successfully!' });
-    } catch (err: any) {
-      setProductFeedback({ type: 'error', message: err?.message || 'Failed to save product image ratio.' });
-    }
-  };
 
   // Admin Invite & Sync State
   const [newAdminEmail, setNewAdminEmail] = useState<string>('');
@@ -1051,84 +1031,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 )}
 
-                {/* Product Image Ratio Management Section */}
-                <div className="p-5 rounded-3xl bg-white border border-stone-200 shadow-2xs space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <h2 className="text-sm font-bold font-sans text-stone-900 uppercase">Product Image Ratio</h2>
-                      <p className="text-xs text-stone-500 font-sans">
-                        Configure the display aspect ratio applied consistently across all product cards, listing pages, and detail views.
-                      </p>
-                    </div>
-                    <span className="text-xs font-mono font-semibold px-3 py-1 rounded-xl bg-stone-100 text-stone-800 border border-stone-200 self-start sm:self-auto">
-                      Current Ratio: {productRatio.ratioName || `${productRatio.width}:${productRatio.height}`}
-                    </span>
-                  </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-center">
-                    <div className="space-y-1.5">
-                      <label className="block text-xs font-semibold text-stone-700">Width (px)</label>
-                      <input
-                        type="number"
-                        value={tempRatioWidth}
-                        onChange={(e) => setTempRatioWidth(Number(e.target.value))}
-                        className="w-full px-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-xs font-mono text-stone-900 focus:outline-none focus:border-stone-900"
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <label className="block text-xs font-semibold text-stone-700">Height (px)</label>
-                      <input
-                        type="number"
-                        value={tempRatioHeight}
-                        onChange={(e) => setTempRatioHeight(Number(e.target.value))}
-                        className="w-full px-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-xs font-mono text-stone-900 focus:outline-none focus:border-stone-900"
-                      />
-                    </div>
-                    <div className="flex flex-col justify-end pt-2 md:pt-0">
-                      <button
-                        type="button"
-                        onClick={handleSaveProductRatio}
-                        className="w-full py-2.5 bg-stone-900 hover:bg-stone-800 text-white rounded-xl text-xs font-semibold transition-colors cursor-pointer shadow-xs"
-                      >
-                        Save Ratio Settings
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Live Storefront Product Card Preview */}
-                  <div className="pt-4 border-t border-stone-100 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-                    <div>
-                      <span className="text-xs font-semibold text-stone-800">Live Storefront Product Card Preview</span>
-                      <p className="text-[11px] text-stone-500">Previewing sample product card with ratio {tempRatioWidth}:{tempRatioHeight}</p>
-                    </div>
-
-                    {/* Sample Product Card */}
-                    <div className="w-[220px] p-3 rounded-2xl bg-white border border-stone-200 shadow-sm flex flex-col justify-between">
-                      <div className="space-y-2">
-                        <div
-                          className="relative bg-stone-100 rounded-xl overflow-hidden border border-stone-200"
-                          style={{
-                            aspectRatio: `${tempRatioWidth || 1000} / ${tempRatioHeight || 1000}`
-                          }}
-                        >
-                          <img
-                            src="https://images.unsplash.com/photo-1515886657613-9f3515b0c78f?auto=format&fit=crop&q=80&w=600"
-                            alt="Sample Product Preview"
-                            className="w-full h-full object-cover object-center"
-                          />
-                          <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/70 text-white text-[9px] font-mono">
-                            {tempRatioWidth}×{tempRatioHeight}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-[9px] font-montserrat uppercase tracking-widest text-stone-500 font-semibold">Men's Apparel</span>
-                          <h4 className="text-xs font-montserrat font-bold uppercase text-stone-900 truncate">Sample Oversized Tee</h4>
-                          <div className="text-xs font-montserrat font-semibold text-stone-900 mt-0.5">Rs 1,850</div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
 
                 {/* Products Grid */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
@@ -1208,7 +1111,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             )}
 
-            {/* VIEW 4B: HOMEPAGE PRODUCT PLACEMENT */}
+            {/* VIEW 4B: RATIO PRODUCT PAGE */}
+            {activeTab === 'ratio_product_page' && (
+              <RatioProductPageView />
+            )}
+
+            {/* VIEW 4C: HOMEPAGE PRODUCT PLACEMENT */}
             {(activeTab === 'placement' || activeTab === 'categories') && (
               <HomepagePlacementView products={products} />
             )}

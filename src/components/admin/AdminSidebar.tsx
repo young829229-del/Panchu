@@ -10,11 +10,12 @@ import {
   Layers,
   Users,
   Share2,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Crop
 } from 'lucide-react';
 import { PanchuLogo } from '../PanchuLogo';
 
-export type AdminTab = 'orders' | 'order_history' | 'offers' | 'customer_data' | 'products' | 'placement' | 'categories' | 'stock' | 'banners' | 'messages' | 'payments' | 'socials_contact' | 'additional_options' | 'settings' | 'summary';
+export type AdminTab = 'orders' | 'order_history' | 'offers' | 'customer_data' | 'products' | 'ratio_product_page' | 'placement' | 'categories' | 'stock' | 'banners' | 'messages' | 'payments' | 'socials_contact' | 'additional_options' | 'settings' | 'summary';
 
 interface AdminSidebarProps {
   activeTab: AdminTab;
@@ -52,6 +53,11 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
       label: 'Products',
       icon: Package,
       badge: productsCount > 0 ? productsCount : undefined
+    },
+    {
+      id: 'ratio_product_page',
+      label: 'Ratio Product Page',
+      icon: Crop
     },
     {
       id: 'placement',
