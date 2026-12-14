@@ -188,6 +188,10 @@ export interface BannerDoc {
   originalUrl?: string;
   title?: string;
   active?: boolean;
+  desktopWidth?: number;
+  desktopHeight?: number;
+  mobileWidth?: number;
+  mobileHeight?: number;
   createdAt?: any;
   updatedAt?: any;
 }

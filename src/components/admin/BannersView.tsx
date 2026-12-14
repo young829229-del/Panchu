@@ -68,6 +68,75 @@ export const BannersView: React.FC<BannersViewProps> = ({
   const maleFileInputRef = useRef<HTMLInputElement>(null);
   const femaleFileInputRef = useRef<HTMLInputElement>(null);
 
+  const [maleDimensions, setMaleDimensions] = useState({
+    desktopWidth: 1920,
+    desktopHeight: 1080,
+    mobileWidth: 1080,
+    mobileHeight: 1680
+  });
+
+  const [femaleDimensions, setFemaleDimensions] = useState({
+    desktopWidth: 1920,
+    desktopHeight: 1080,
+    mobileWidth: 1080,
+    mobileHeight: 1680
+  });
+
+  useEffect(() => {
+    if (banners.maleDoc) {
+      setMaleDimensions({
+        desktopWidth: banners.maleDoc.desktopWidth || 1920,
+        desktopHeight: banners.maleDoc.desktopHeight || 1080,
+        mobileWidth: banners.maleDoc.mobileWidth || 1080,
+        mobileHeight: banners.maleDoc.mobileHeight || 1680
+      });
+    }
+    if (banners.femaleDoc) {
+      setFemaleDimensions({
+        desktopWidth: banners.femaleDoc.desktopWidth || 1920,
+        desktopHeight: banners.femaleDoc.desktopHeight || 1080,
+        mobileWidth: banners.femaleDoc.mobileWidth || 1080,
+        mobileHeight: banners.femaleDoc.mobileHeight || 1680
+      });
+    }
+  }, [banners.maleDoc, banners.femaleDoc]);
+
+  const calculateRatioDisplay = (w: number, h: number) => {
+    if (!w || !h || h <= 0) return 'Custom';
+    const ratio = w / h;
+    if (Math.abs(ratio - 16 / 9) < 0.02) return '16:9 (Widescreen)';
+    if (Math.abs(ratio - 9 / 14) < 0.02) return '9:14 (Mobile Vertical)';
+    if (Math.abs(ratio - 4 / 3) < 0.02) return '4:3 (Standard)';
+    if (Math.abs(ratio - 1) < 0.02) return '1:1 (Square)';
+    return `${ratio.toFixed(2)}:1`;
+  };
+
+  const handleSaveDimensions = async (gender: 'male' | 'female') => {
+    const dims = gender === 'male' ? maleDimensions : femaleDimensions;
+    const currentUrl = gender === 'male' ? banners.male : banners.female;
+    const docObj = gender === 'male' ? banners.maleDoc : banners.femaleDoc;
+
+    try {
+      await saveBannerToFirestore(
+        gender,
+        currentUrl,
+        docObj?.fileName,
+        docObj?.storagePath,
+        docObj?.fileSize,
+        docObj?.title,
+        {
+          desktopWidth: Number(dims.desktopWidth) || 1920,
+          desktopHeight: Number(dims.desktopHeight) || 1080,
+          mobileWidth: Number(dims.mobileWidth) || 1080,
+          mobileHeight: Number(dims.mobileHeight) || 1680
+        }
+      );
+      showToast('success', `${gender === 'male' ? 'Male' : 'Female'} banner aspect ratio & dimensions updated successfully!`);
+    } catch (err: any) {
+      showToast('error', err?.message || 'Failed to update banner dimensions.');
+    }
+  };
+
   useEffect(() => {
     // Ensure initial banner documents exist in Firestore
     seedInitialBannersIfEmpty().catch(console.warn);
@@ -353,6 +422,84 @@ export const BannersView: React.FC<BannersViewProps> = ({
             </div>
           )}
 
+          {/* Ratio & Dimension Settings */}
+          <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200/80 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-stone-900 uppercase tracking-wide">Ratio & Dimension Settings</span>
+              <span className="text-[10px] font-mono text-stone-500 bg-white px-2 py-0.5 rounded border border-stone-200">
+                Independent Controls
+              </span>
+            </div>
+
+            {/* Desktop Dimensions */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-stone-600 font-medium">
+                <span>Desktop Banner (Width × Height px)</span>
+                <span className="font-mono text-[10px] text-emerald-600 font-semibold">
+                  Ratio: {calculateRatioDisplay(maleDimensions.desktopWidth, maleDimensions.desktopHeight)}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] text-stone-400 mb-0.5 font-mono">Width (px)</label>
+                  <input
+                    type="number"
+                    value={maleDimensions.desktopWidth}
+                    onChange={(e) => setMaleDimensions(prev => ({ ...prev, desktopWidth: Number(e.target.value) }))}
+                    className="w-full px-3 py-1.5 bg-white border border-stone-300 rounded-xl text-xs font-mono text-stone-900 focus:outline-none focus:border-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-stone-400 mb-0.5 font-mono">Height (px)</label>
+                  <input
+                    type="number"
+                    value={maleDimensions.desktopHeight}
+                    onChange={(e) => setMaleDimensions(prev => ({ ...prev, desktopHeight: Number(e.target.value) }))}
+                    className="w-full px-3 py-1.5 bg-white border border-stone-300 rounded-xl text-xs font-mono text-stone-900 focus:outline-none focus:border-stone-900"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Mobile Dimensions */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-stone-600 font-medium">
+                <span>Mobile Banner (Width × Height px)</span>
+                <span className="font-mono text-[10px] text-emerald-600 font-semibold">
+                  Ratio: {calculateRatioDisplay(maleDimensions.mobileWidth, maleDimensions.mobileHeight)}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] text-stone-400 mb-0.5 font-mono">Width (px)</label>
+                  <input
+                    type="number"
+                    value={maleDimensions.mobileWidth}
+                    onChange={(e) => setMaleDimensions(prev => ({ ...prev, mobileWidth: Number(e.target.value) }))}
+                    className="w-full px-3 py-1.5 bg-white border border-stone-300 rounded-xl text-xs font-mono text-stone-900 focus:outline-none focus:border-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-stone-400 mb-0.5 font-mono">Height (px)</label>
+                  <input
+                    type="number"
+                    value={maleDimensions.mobileHeight}
+                    onChange={(e) => setMaleDimensions(prev => ({ ...prev, mobileHeight: Number(e.target.value) }))}
+                    className="w-full px-3 py-1.5 bg-white border border-stone-300 rounded-xl text-xs font-mono text-stone-900 focus:outline-none focus:border-stone-900"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleSaveDimensions('male')}
+              className="w-full py-2 bg-stone-900 hover:bg-stone-800 text-white rounded-xl text-xs font-medium font-sans transition-colors cursor-pointer shadow-xs mt-1"
+            >
+              Save Male Banner Dimensions & Ratio
+            </button>
+          </div>
+
           {/* Error Alert Box if any */}
           {maleError && (
             <div className="p-3 rounded-2xl bg-red-50 border border-red-200 space-y-1.5">
@@ -522,6 +669,84 @@ export const BannersView: React.FC<BannersViewProps> = ({
               )}
             </div>
           )}
+
+          {/* Ratio & Dimension Settings */}
+          <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200/80 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-stone-900 uppercase tracking-wide">Ratio & Dimension Settings</span>
+              <span className="text-[10px] font-mono text-stone-500 bg-white px-2 py-0.5 rounded border border-stone-200">
+                Independent Controls
+              </span>
+            </div>
+
+            {/* Desktop Dimensions */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-stone-600 font-medium">
+                <span>Desktop Banner (Width × Height px)</span>
+                <span className="font-mono text-[10px] text-pink-600 font-semibold">
+                  Ratio: {calculateRatioDisplay(femaleDimensions.desktopWidth, femaleDimensions.desktopHeight)}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] text-stone-400 mb-0.5 font-mono">Width (px)</label>
+                  <input
+                    type="number"
+                    value={femaleDimensions.desktopWidth}
+                    onChange={(e) => setFemaleDimensions(prev => ({ ...prev, desktopWidth: Number(e.target.value) }))}
+                    className="w-full px-3 py-1.5 bg-white border border-stone-300 rounded-xl text-xs font-mono text-stone-900 focus:outline-none focus:border-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-stone-400 mb-0.5 font-mono">Height (px)</label>
+                  <input
+                    type="number"
+                    value={femaleDimensions.desktopHeight}
+                    onChange={(e) => setFemaleDimensions(prev => ({ ...prev, desktopHeight: Number(e.target.value) }))}
+                    className="w-full px-3 py-1.5 bg-white border border-stone-300 rounded-xl text-xs font-mono text-stone-900 focus:outline-none focus:border-stone-900"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Mobile Dimensions */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-stone-600 font-medium">
+                <span>Mobile Banner (Width × Height px)</span>
+                <span className="font-mono text-[10px] text-pink-600 font-semibold">
+                  Ratio: {calculateRatioDisplay(femaleDimensions.mobileWidth, femaleDimensions.mobileHeight)}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] text-stone-400 mb-0.5 font-mono">Width (px)</label>
+                  <input
+                    type="number"
+                    value={femaleDimensions.mobileWidth}
+                    onChange={(e) => setFemaleDimensions(prev => ({ ...prev, mobileWidth: Number(e.target.value) }))}
+                    className="w-full px-3 py-1.5 bg-white border border-stone-300 rounded-xl text-xs font-mono text-stone-900 focus:outline-none focus:border-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-stone-400 mb-0.5 font-mono">Height (px)</label>
+                  <input
+                    type="number"
+                    value={femaleDimensions.mobileHeight}
+                    onChange={(e) => setFemaleDimensions(prev => ({ ...prev, mobileHeight: Number(e.target.value) }))}
+                    className="w-full px-3 py-1.5 bg-white border border-stone-300 rounded-xl text-xs font-mono text-stone-900 focus:outline-none focus:border-stone-900"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleSaveDimensions('female')}
+              className="w-full py-2 bg-pink-600 hover:bg-pink-700 text-white rounded-xl text-xs font-medium font-sans transition-colors cursor-pointer shadow-xs mt-1"
+            >
+              Save Female Banner Dimensions & Ratio
+            </button>
+          </div>
 
           {/* Error Alert Box if any */}
           {femaleError && (

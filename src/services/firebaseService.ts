@@ -2325,6 +2325,10 @@ export function subscribeBanners(
               originalUrl: data.originalUrl || data.imageUrl,
               title: data.title || 'Male Hero Campaign Banner',
               active: data.active !== false,
+              desktopWidth: typeof data.desktopWidth === 'number' ? data.desktopWidth : 1920,
+              desktopHeight: typeof data.desktopHeight === 'number' ? data.desktopHeight : 1080,
+              mobileWidth: typeof data.mobileWidth === 'number' ? data.mobileWidth : 1080,
+              mobileHeight: typeof data.mobileHeight === 'number' ? data.mobileHeight : 1680,
               createdAt: data.createdAt,
               updatedAt: data.updatedAt
             };
@@ -2343,6 +2347,10 @@ export function subscribeBanners(
               originalUrl: data.originalUrl || data.imageUrl,
               title: data.title || 'Female Hero Campaign Banner',
               active: data.active !== false,
+              desktopWidth: typeof data.desktopWidth === 'number' ? data.desktopWidth : 1920,
+              desktopHeight: typeof data.desktopHeight === 'number' ? data.desktopHeight : 1080,
+              mobileWidth: typeof data.mobileWidth === 'number' ? data.mobileWidth : 1080,
+              mobileHeight: typeof data.mobileHeight === 'number' ? data.mobileHeight : 1680,
               createdAt: data.createdAt,
               updatedAt: data.updatedAt
             };
@@ -2421,6 +2429,10 @@ export async function fetchBanners(): Promise<{ male: string; female: string; ma
           originalUrl: data.originalUrl || data.imageUrl,
           title: data.title || 'Male Hero Campaign Banner',
           active: data.active !== false,
+          desktopWidth: typeof data.desktopWidth === 'number' ? data.desktopWidth : 1920,
+          desktopHeight: typeof data.desktopHeight === 'number' ? data.desktopHeight : 1080,
+          mobileWidth: typeof data.mobileWidth === 'number' ? data.mobileWidth : 1080,
+          mobileHeight: typeof data.mobileHeight === 'number' ? data.mobileHeight : 1680,
           createdAt: data.createdAt,
           updatedAt: data.updatedAt
         };
@@ -2439,6 +2451,10 @@ export async function fetchBanners(): Promise<{ male: string; female: string; ma
           originalUrl: data.originalUrl || data.imageUrl,
           title: data.title || 'Female Hero Campaign Banner',
           active: data.active !== false,
+          desktopWidth: typeof data.desktopWidth === 'number' ? data.desktopWidth : 1920,
+          desktopHeight: typeof data.desktopHeight === 'number' ? data.desktopHeight : 1080,
+          mobileWidth: typeof data.mobileWidth === 'number' ? data.mobileWidth : 1080,
+          mobileHeight: typeof data.mobileHeight === 'number' ? data.mobileHeight : 1680,
           createdAt: data.createdAt,
           updatedAt: data.updatedAt
         };
@@ -2466,7 +2482,13 @@ export async function saveBannerToFirestore(
   fileName?: string,
   storagePath?: string,
   fileSize?: number,
-  title?: string
+  title?: string,
+  dimensions?: {
+    desktopWidth?: number;
+    desktopHeight?: number;
+    mobileWidth?: number;
+    mobileHeight?: number;
+  }
 ): Promise<void> {
   if (!imageUrl || typeof imageUrl !== 'string' || !imageUrl.trim()) {
     throw new Error('Image URL is required to save banner.');
@@ -2491,6 +2513,12 @@ export async function saveBannerToFirestore(
     if (storagePath) bannerData.storagePath = storagePath;
     if (fileName) bannerData.fileName = fileName;
     if (fileSize) bannerData.fileSize = fileSize;
+    if (dimensions) {
+      if (typeof dimensions.desktopWidth === 'number') bannerData.desktopWidth = dimensions.desktopWidth;
+      if (typeof dimensions.desktopHeight === 'number') bannerData.desktopHeight = dimensions.desktopHeight;
+      if (typeof dimensions.mobileWidth === 'number') bannerData.mobileWidth = dimensions.mobileWidth;
+      if (typeof dimensions.mobileHeight === 'number') bannerData.mobileHeight = dimensions.mobileHeight;
+    }
 
     if (!existingSnap.exists()) {
       bannerData.createdAt = serverTimestamp();
