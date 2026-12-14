@@ -48,18 +48,29 @@ export const RatioProductPageView: React.FC = () => {
     return valid[selectedProductIndex % valid.length] || valid[0];
   }, [productsList, selectedProductIndex]);
 
-  // Safe numerical calculations for instant reactive preview
+  // Numerical values for instant preview calculations
   const numWidth = Math.max(1, Number(tempWidth) || 1000);
   const numHeight = Math.max(1, Number(tempHeight) || 1000);
 
   const calculateRatioDisplay = (w: number, h: number) => {
     if (!w || !h || h <= 0) return 'Custom';
     const ratio = w / h;
-    if (Math.abs(ratio - 1) < 0.02) return '1:1 (Square)';
-    if (Math.abs(ratio - 4 / 5) < 0.02) return '4:5 (Portrait)';
-    if (Math.abs(ratio - 3 / 4) < 0.02) return '3:4 (Standard Portrait)';
-    if (Math.abs(ratio - 16 / 9) < 0.02) return '16:9 (Widescreen)';
+    if (Math.abs(ratio - 1) < 0.02) return '1:1 Square';
+    if (Math.abs(ratio - 4 / 5) < 0.02) return '4:5 Portrait';
+    if (Math.abs(ratio - 3 / 4) < 0.02) return '3:4 Classic';
     return `${w}:${h}`;
+  };
+
+  // 3 Preset Options
+  const presets = [
+    { label: '1:1 Square', w: 1000, h: 1000, ratio: 1 },
+    { label: '4:5 Portrait', w: 1000, h: 1250, ratio: 0.8 },
+    { label: '3:4 Classic', w: 900, h: 1200, ratio: 0.75 }
+  ];
+
+  const handleSelectPreset = (w: number, h: number) => {
+    setTempWidth(w);
+    setTempHeight(h);
   };
 
   // Handle Save Changes
@@ -92,14 +103,14 @@ export const RatioProductPageView: React.FC = () => {
     sampleProduct.price > 0 ? `Rs ${sampleProduct.price.toLocaleString()}` : (sampleProduct.priceDisplay || 'Rs 1,850');
 
   return (
-    <div className="space-y-6 pt-2 max-w-4xl">
-      {/* 1. PRODUCT RATIO PAGE HEADING AT THE TOP */}
+    <div className="space-y-6 pt-2 max-w-2xl">
+      {/* 1. PRODUCT RATIO HEADING */}
       <div>
         <h1 className="text-xl sm:text-2xl font-bold font-sans text-stone-900">
           Product Ratio
         </h1>
         <p className="text-xs text-stone-500 font-sans mt-0.5">
-          Configure the global aspect ratio for product images across the website.
+          Configure the global aspect ratio for product images across the storefront.
         </p>
       </div>
 
@@ -129,18 +140,13 @@ export const RatioProductPageView: React.FC = () => {
         </div>
       )}
 
-      {/* 2. APPROXIMATELY 5 CM OF VERTICAL SPACING FOLLOWED BY ONE THIN HORIZONTAL DIVIDER */}
-      <div style={{ height: '5cm' }} className="flex items-center">
-        <div className="w-full border-t border-stone-200" />
-      </div>
-
-      {/* 3. BELOW THE DIVIDER: LIVE SAMPLE PRODUCT PREVIEW */}
-      <div className="space-y-4">
-        <h2 className="text-base font-bold font-sans text-stone-900">
+      {/* 2. LIVE SAMPLE PRODUCT PREVIEW & 3. SAMPLE PRODUCT IMAGE AND DETAILS */}
+      <div className="space-y-3">
+        <h2 className="text-sm font-bold font-sans text-stone-900 uppercase">
           Live Sample Product Preview
         </h2>
 
-        {/* Clean sample product card matching storefront design */}
+        {/* Storefront Product Card */}
         <div className="w-full max-w-[280px] flex flex-col">
           {/* Product Image Frame with Instant Dynamic Ratio */}
           <div
@@ -175,10 +181,37 @@ export const RatioProductPageView: React.FC = () => {
         </div>
       </div>
 
-      {/* 4. DIRECTLY BELOW THE PRODUCT PREVIEW: WIDTH, HEIGHT AND SAVE CHANGES BUTTON */}
-      <div className="p-6 rounded-3xl bg-white border border-stone-200 shadow-2xs">
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-12 gap-4 items-end">
-          <div className="md:col-span-4 space-y-1.5">
+      {/* RATIO CONFIGURATION CONTROLS */}
+      <div className="p-5 rounded-2xl bg-white border border-stone-200 shadow-2xs space-y-4">
+        {/* 4. QUICK RATIO PRESETS */}
+        <div className="space-y-2">
+          <label className="block text-xs font-semibold text-stone-700">Quick Ratio Presets</label>
+          <div className="grid grid-cols-3 gap-2">
+            {presets.map((preset) => {
+              const currentAspect = numWidth / numHeight;
+              const isSelected = Math.abs(currentAspect - preset.ratio) < 0.02;
+
+              return (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => handleSelectPreset(preset.w, preset.h)}
+                  className={`py-2 px-3 rounded-xl text-xs font-medium transition-all cursor-pointer border text-center ${
+                    isSelected
+                      ? 'bg-stone-900 text-white border-stone-900 font-semibold shadow-xs'
+                      : 'bg-stone-50 text-stone-700 border-stone-200 hover:bg-stone-100'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 5. WIDTH INPUT & 6. HEIGHT INPUT */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1.5">
             <label className="block text-xs font-semibold text-stone-700">Width (px)</label>
             <input
               type="number"
@@ -187,11 +220,11 @@ export const RatioProductPageView: React.FC = () => {
               value={tempWidth}
               onChange={(e) => setTempWidth(e.target.value)}
               placeholder="1000"
-              className="w-full px-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-xs font-mono text-stone-900 focus:outline-none focus:border-stone-900 focus:bg-white transition-colors"
+              className="w-full px-3.5 py-2 bg-stone-50 border border-stone-300 rounded-xl text-xs font-mono text-stone-900 focus:outline-none focus:border-stone-900 focus:bg-white transition-colors"
             />
           </div>
 
-          <div className="md:col-span-4 space-y-1.5">
+          <div className="space-y-1.5">
             <label className="block text-xs font-semibold text-stone-700">Height (px)</label>
             <input
               type="number"
@@ -200,22 +233,21 @@ export const RatioProductPageView: React.FC = () => {
               value={tempHeight}
               onChange={(e) => setTempHeight(e.target.value)}
               placeholder="1000"
-              className="w-full px-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-xs font-mono text-stone-900 focus:outline-none focus:border-stone-900 focus:bg-white transition-colors"
+              className="w-full px-3.5 py-2 bg-stone-50 border border-stone-300 rounded-xl text-xs font-mono text-stone-900 focus:outline-none focus:border-stone-900 focus:bg-white transition-colors"
             />
           </div>
-
-          <div className="md:col-span-4">
-            <button
-              type="button"
-              onClick={handleSaveRatio}
-              disabled={isSaving}
-              className="w-full py-2.5 rounded-xl text-xs font-semibold bg-stone-900 hover:bg-stone-800 text-white transition-all cursor-pointer shadow-xs flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              {isSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : null}
-              <span>Save Changes</span>
-            </button>
-          </div>
         </div>
+
+        {/* 7. SAVE CHANGES BUTTON */}
+        <button
+          type="button"
+          onClick={handleSaveRatio}
+          disabled={isSaving}
+          className="w-full py-2.5 rounded-xl text-xs font-semibold bg-stone-900 hover:bg-stone-800 text-white transition-all cursor-pointer shadow-xs flex items-center justify-center gap-2 disabled:opacity-50"
+        >
+          {isSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : null}
+          <span>Save Changes</span>
+        </button>
       </div>
     </div>
   );
