@@ -4899,4 +4899,102 @@ export async function resetDesignShadowInFirestore(
   );
 }
 
+export interface ProductImageRatioSettings {
+  width: number;
+  height: number;
+  ratioName: string;
+}
+
+const DEFAULT_PRODUCT_IMAGE_RATIO: ProductImageRatioSettings = {
+  width: 1000,
+  height: 1000,
+  ratioName: '1:1 (Square)'
+};
+
+let cachedProductImageRatioSync: ProductImageRatioSettings = { ...DEFAULT_PRODUCT_IMAGE_RATIO };
+
+export function getCanonicalProductImageRatioSync(): ProductImageRatioSettings {
+  return cachedProductImageRatioSync;
+}
+
+export function setCanonicalProductImageRatioSync(settings: ProductImageRatioSettings): void {
+  cachedProductImageRatioSync = settings;
+}
+
+export function subscribeProductImageRatio(
+  callback: (settings: ProductImageRatioSettings) => void
+): () => void {
+  const path = 'settings/product_image_ratio';
+  try {
+    const docRef = doc(db, 'settings', 'product_image_ratio');
+    const unsubscribe = onSnapshot(
+      docRef,
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data();
+          const settings: ProductImageRatioSettings = {
+            width: typeof data.width === 'number' ? data.width : 1000,
+            height: typeof data.height === 'number' ? data.height : 1000,
+            ratioName: data.ratioName || (data.width === data.height ? '1:1 (Square)' : `${data.width}:${data.height}`)
+          };
+          setCanonicalProductImageRatioSync(settings);
+          callback(settings);
+        } else {
+          callback(DEFAULT_PRODUCT_IMAGE_RATIO);
+        }
+      },
+      (error) => {
+        console.warn('Firestore product image ratio listener notice:', error);
+        callback(getCanonicalProductImageRatioSync());
+      }
+    );
+    return unsubscribe;
+  } catch (err) {
+    console.warn('Failed to attach product image ratio listener:', err);
+    callback(getCanonicalProductImageRatioSync());
+    return () => {};
+  }
+}
+
+export async function updateProductImageRatio(
+  settings: { width: number; height: number; ratioName?: string }
+): Promise<void> {
+  const path = 'settings/product_image_ratio';
+  try {
+    const docRef = doc(db, 'settings', 'product_image_ratio');
+    const w = Number(settings.width) || 1000;
+    const h = Number(settings.height) || 1000;
+    const ratioName = settings.ratioName || (w === h ? '1:1 (Square)' : `${w}:${h}`);
+    const updated: ProductImageRatioSettings = {
+      width: w,
+      height: h,
+      ratioName
+    };
+    setCanonicalProductImageRatioSync(updated);
+    await setDoc(docRef, {
+      ...updated,
+      updatedAt: serverTimestamp()
+    }, { merge: true });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function seedInitialProductImageRatioIfEmpty(): Promise<void> {
+  try {
+    const docRef = doc(db, 'settings', 'product_image_ratio');
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) {
+      await setDoc(docRef, {
+        ...DEFAULT_PRODUCT_IMAGE_RATIO,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+    }
+  } catch (e) {
+    console.warn('Seed product image ratio notice:', e);
+  }
+}
+
+
 

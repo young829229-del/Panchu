@@ -3,6 +3,7 @@ import { Product } from '../types';
 import { ProductImage } from './ProductImage';
 import { Eye } from 'lucide-react';
 import { motion } from 'motion/react';
+import { useProductImageRatio } from '../hooks/useProductImageRatio';
 
 interface ProductCardProps {
   product: Product;
@@ -18,6 +19,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   theme = 'light'
 }) => {
   const isDark = theme === 'dark';
+  const ratio = useProductImageRatio();
   const productUrl = `/product/${product.id}`;
 
   const handleClick = (e: React.MouseEvent) => {
@@ -40,11 +42,13 @@ export const ProductCard: React.FC<ProductCardProps> = ({
       id={`product-card-${product.id}`}
     >
       {/* Product Image Frame */}
-      <div className={`relative w-full aspect-square overflow-hidden border transition-all duration-300 ${
+      <div className={`relative w-full overflow-hidden border transition-all duration-300 ${
         isDark 
           ? 'bg-neutral-900 border-neutral-800 hover:border-neutral-600' 
           : 'bg-stone-100 border-stone-200 hover:border-black'
-      }`}>
+      }`}
+      style={{ aspectRatio: `${ratio.width} / ${ratio.height}` }}
+      >
         {/* Quick View Button -> Opens Product Detail Page on Website (Same Tab) */}
         <div className="absolute top-3 right-3 z-10 opacity-0 group-hover:opacity-100 transition-opacity duration-300">
           <a

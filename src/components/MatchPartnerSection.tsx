@@ -3,6 +3,7 @@ import { getMatchPartnerItems, PartnerPair, ALL_PRODUCTS } from '../data/product
 import { Product } from '../types';
 import { motion } from 'motion/react';
 import { ProductImage } from './ProductImage';
+import { useProductImageRatio } from '../hooks/useProductImageRatio';
 
 import { isProductVisibleForGender } from '../utils/storefrontCatalog';
 
@@ -24,6 +25,7 @@ export const MatchPartnerSection: React.FC<MatchPartnerSectionProps> = ({
   products
 }) => {
   const isDark = theme === 'dark';
+  const ratio = useProductImageRatio();
   const activeGender = gender === 'female' ? 'female' : 'male';
 
   const partnerItems = useMemo<PartnerPair[]>(() => {
@@ -112,11 +114,13 @@ export const MatchPartnerSection: React.FC<MatchPartnerSectionProps> = ({
                 className="group relative flex flex-col justify-between transition-all"
               >
                 {/* Image Frame */}
-                <div className={`relative w-full aspect-square overflow-hidden border transition-all ${
+                <div className={`relative w-full overflow-hidden border transition-all ${
                   isDark 
                     ? 'bg-neutral-900 border-neutral-800 hover:border-neutral-600' 
                     : 'bg-stone-100 border-stone-200 hover:border-black'
-                }`}>
+                }`}
+                style={{ aspectRatio: `${ratio.width} / ${ratio.height}` }}
+                >
                   <a
                     href={productUrl}
                     onClick={handleClick}

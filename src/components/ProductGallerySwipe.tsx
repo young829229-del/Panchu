@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ProductImage } from './ProductImage';
+import { useProductImageRatio } from '../hooks/useProductImageRatio';
 
 interface ProductGallerySwipeProps {
   images: string[];
@@ -25,6 +26,7 @@ export const ProductGallerySwipe: React.FC<ProductGallerySwipeProps> = ({
   containerClassName = 'max-w-[500px]',
   priority = true
 }) => {
+  const ratio = useProductImageRatio();
   const [slideDirection, setSlideDirection] = useState<number>(0);
   const [dragOffset, setDragOffset] = useState<number>(0);
   const [isDragging, setIsDragging] = useState<boolean>(false);
@@ -159,9 +161,9 @@ export const ProductGallerySwipe: React.FC<ProductGallerySwipeProps> = ({
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
       onTouchCancel={handleTouchCancel}
-      className={`relative aspect-square w-full ${containerClassName} mx-auto overflow-hidden bg-stone-100 dark:bg-neutral-900 border border-stone-200 dark:border-neutral-800 rounded-sm cursor-pointer group/img select-none touch-pan-y ${className}`}
+      className={`relative w-full ${containerClassName} mx-auto overflow-hidden bg-stone-100 dark:bg-neutral-900 border border-stone-200 dark:border-neutral-800 rounded-sm cursor-pointer group/img select-none touch-pan-y ${className}`}
       title="Swipe left or right to switch images"
-      style={{ touchAction: totalImages > 1 ? 'pan-y' : 'auto' }}
+      style={{ aspectRatio: `${ratio.width} / ${ratio.height}`, touchAction: totalImages > 1 ? 'pan-y' : 'auto' }}
     >
       <div 
         className="w-full h-full relative"
