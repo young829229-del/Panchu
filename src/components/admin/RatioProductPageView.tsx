@@ -109,9 +109,6 @@ export const RatioProductPageView: React.FC = () => {
         <h1 className="text-xl sm:text-2xl font-bold font-sans text-stone-900">
           Product Ratio
         </h1>
-        <p className="text-xs text-stone-500 font-sans mt-0.5">
-          Configure the global aspect ratio for product images across the storefront.
-        </p>
       </div>
 
       {/* Status Feedback Toast */}
