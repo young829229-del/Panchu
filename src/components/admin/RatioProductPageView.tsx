@@ -93,7 +93,7 @@ export const RatioProductPageView: React.FC = () => {
 
   return (
     <div className="space-y-6 pt-2 max-w-4xl">
-      {/* Page Title */}
+      {/* 1. PRODUCT RATIO PAGE HEADING AT THE TOP */}
       <div>
         <h1 className="text-xl sm:text-2xl font-bold font-sans text-stone-900">
           Product Ratio
@@ -129,7 +129,53 @@ export const RatioProductPageView: React.FC = () => {
         </div>
       )}
 
-      {/* 1. TOP SECTION: WIDTH, HEIGHT AND SAVE CHANGES BUTTON */}
+      {/* 2. APPROXIMATELY 5 CM OF VERTICAL SPACING FOLLOWED BY ONE THIN HORIZONTAL DIVIDER */}
+      <div style={{ height: '5cm' }} className="flex items-center">
+        <div className="w-full border-t border-stone-200" />
+      </div>
+
+      {/* 3. BELOW THE DIVIDER: LIVE SAMPLE PRODUCT PREVIEW */}
+      <div className="space-y-4">
+        <h2 className="text-base font-bold font-sans text-stone-900">
+          Live Sample Product Preview
+        </h2>
+
+        {/* Clean sample product card matching storefront design */}
+        <div className="w-full max-w-[280px] flex flex-col">
+          {/* Product Image Frame with Instant Dynamic Ratio */}
+          <div
+            className="relative w-full overflow-hidden border border-stone-200 bg-stone-100 group transition-all duration-300"
+            style={{
+              aspectRatio: `${numWidth} / ${numHeight}`
+            }}
+          >
+            <ProductImage
+              src={sampleProduct.image || sampleProduct.images?.[0]}
+              alt={sampleProduct.name}
+              className="w-full h-full object-cover object-center transition-transform duration-500 ease-out group-hover:scale-105"
+            />
+          </div>
+
+          {/* Product Metadata */}
+          <div className="mt-2.5 sm:mt-3 flex flex-col text-left">
+            <div className="mb-0.5">
+              <span className="text-[10px] font-montserrat tracking-widest uppercase text-stone-500 font-semibold">
+                {sampleCategoryLabel}
+              </span>
+            </div>
+
+            <h3 className="text-xs sm:text-sm font-montserrat font-semibold tracking-tight uppercase leading-snug truncate text-black">
+              {sampleProduct.name}
+            </h3>
+
+            <div className="mt-1 text-sm sm:text-base font-montserrat font-semibold text-black">
+              {samplePriceDisplay}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 4. DIRECTLY BELOW THE PRODUCT PREVIEW: WIDTH, HEIGHT AND SAVE CHANGES BUTTON */}
       <div className="p-6 rounded-3xl bg-white border border-stone-200 shadow-2xs">
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-12 gap-4 items-end">
           <div className="md:col-span-4 space-y-1.5">
@@ -168,53 +214,6 @@ export const RatioProductPageView: React.FC = () => {
               {isSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : null}
               <span>Save Changes</span>
             </button>
-          </div>
-        </div>
-      </div>
-
-      {/* 2. THIN HORIZONTAL DIVIDER WITH APPROXIMATELY 5 CM VERTICAL SPACING */}
-      <div style={{ height: '5cm' }} className="flex items-center">
-        <div className="w-full border-t border-stone-200" />
-      </div>
-
-      {/* 3. LIVE SAMPLE PRODUCT PREVIEW SECTION */}
-      <div className="space-y-4">
-        {/* Clean heading without extra badges or subtext */}
-        <h2 className="text-base font-bold font-sans text-stone-900">
-          Live Sample Product Preview
-        </h2>
-
-        {/* Clean sample product card matching storefront design */}
-        <div className="w-full max-w-[280px] flex flex-col">
-          {/* Product Image Frame with Instant Dynamic Ratio */}
-          <div
-            className="relative w-full overflow-hidden border border-stone-200 bg-stone-100 group transition-all duration-300"
-            style={{
-              aspectRatio: `${numWidth} / ${numHeight}`
-            }}
-          >
-            <ProductImage
-              src={sampleProduct.image || sampleProduct.images?.[0]}
-              alt={sampleProduct.name}
-              className="w-full h-full object-cover object-center transition-transform duration-500 ease-out group-hover:scale-105"
-            />
-          </div>
-
-          {/* Product Metadata */}
-          <div className="mt-2.5 sm:mt-3 flex flex-col text-left">
-            <div className="mb-0.5">
-              <span className="text-[10px] font-montserrat tracking-widest uppercase text-stone-500 font-semibold">
-                {sampleCategoryLabel}
-              </span>
-            </div>
-
-            <h3 className="text-xs sm:text-sm font-montserrat font-semibold tracking-tight uppercase leading-snug truncate text-black">
-              {sampleProduct.name}
-            </h3>
-
-            <div className="mt-1 text-sm sm:text-base font-montserrat font-semibold text-black">
-              {samplePriceDisplay}
-            </div>
           </div>
         </div>
       </div>
