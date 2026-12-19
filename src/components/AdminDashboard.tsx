@@ -1122,7 +1122,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <HomepageLayoutView
                 products={products}
                 adminEmail={currentUser?.email || ADMIN_EMAIL_PRIMARY}
-                onOpenProductPlacement={() => setActiveTab('placement')}
               />
             )}
 
