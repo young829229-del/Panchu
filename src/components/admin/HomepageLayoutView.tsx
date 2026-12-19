@@ -326,9 +326,6 @@ export const HomepageLayoutView: React.FC<HomepageLayoutViewProps> = ({
           <h1 className="text-2xl sm:text-3xl font-montserrat font-bold uppercase tracking-tight text-stone-900">
             Homepage Layout Manager
           </h1>
-          <p className="text-xs sm:text-sm text-stone-600 font-inter mt-1">
-            Reorder or toggle visibility of homepage sections. Each section moves with all its assigned products untouched.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -444,9 +441,6 @@ export const HomepageLayoutView: React.FC<HomepageLayoutViewProps> = ({
           const isFirst = idx === 0;
           const isLast = idx === draftSections.length - 1;
           const isDragging = draggingId === item.id;
-          const visiblePosition = item.visible
-            ? draftSections.slice(0, idx + 1).filter((s) => s.visible).length
-            : null;
 
           return (
             <div
@@ -502,19 +496,6 @@ export const HomepageLayoutView: React.FC<HomepageLayoutViewProps> = ({
                           Hidden
                         </span>
                       )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500 font-inter">
-                      <span className="font-medium text-stone-700">
-                        {sectionProducts.length}{' '}
-                        {sectionProducts.length === 1 ? 'product' : 'products'} assigned
-                      </span>
-                      <span className="text-stone-300">•</span>
-                      <span>
-                        {item.visible
-                          ? `Storefront slot #${visiblePosition}`
-                          : 'Products remain assigned while hidden'}
-                      </span>
                     </div>
 
                     {/* Read-only thumbnail strip confirming all assigned products stay bound to this section */}
