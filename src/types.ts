@@ -14,6 +14,24 @@ export interface HomepageSectionPlacement {
   productIds: string[];
 }
 
+export type HomepageSectionId =
+  | 'match-partner'
+  | 'best-sellers'
+  | 'summer'
+  | 'winter';
+
+export interface HomepageLayoutSectionItem {
+  id: HomepageSectionId;
+  visible: boolean;
+}
+
+export interface HomepageLayoutSettings {
+  version: number;
+  sections: HomepageLayoutSectionItem[];
+  updatedAt?: any;
+  updatedBy?: string;
+}
+
 export interface StoreProductSettings {
   productTypes: string[];
   defaultType: string;

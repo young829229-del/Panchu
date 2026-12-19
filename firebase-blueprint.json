@@ -232,9 +232,25 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["youMightLikeDesign"]
+    },
+    "HomepageLayoutSettings": {
+      "title": "HomepageLayoutSettings",
+      "description": "Ordered list and visibility flags for storefront homepage sections, stored separately from products and section assignments",
+      "type": "object",
+      "properties": {
+        "version": { "type": "number" },
+        "sections": { "type": "array", "maxLength": 4 },
+        "updatedBy": { "type": "string", "maxLength": 150 },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["version", "sections"]
     }
   },
   "firestore": {
+    "/settings/homepage_layout": {
+      "schema": "HomepageLayoutSettings",
+      "description": "Dynamic storefront homepage section order and visibility configuration (admin write only)"
+    },
     "/settings/{settingId}": {
       "schema": "PaymentSettings",
       "description": "Live store configuration for checkout payments, categories, sizes, additional options and QR controls"

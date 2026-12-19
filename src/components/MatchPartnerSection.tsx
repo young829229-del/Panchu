@@ -14,6 +14,7 @@ interface MatchPartnerSectionProps {
   productIds?: string[];
   resolvedProducts?: Product[];
   products?: Product[];
+  sectionBgClass?: string;
 }
 
 export const MatchPartnerSection: React.FC<MatchPartnerSectionProps> = ({
@@ -22,7 +23,8 @@ export const MatchPartnerSection: React.FC<MatchPartnerSectionProps> = ({
   gender = 'male',
   productIds,
   resolvedProducts,
-  products
+  products,
+  sectionBgClass
 }) => {
   const isDark = theme === 'dark';
   const ratio = useProductImageRatio();
@@ -30,30 +32,42 @@ export const MatchPartnerSection: React.FC<MatchPartnerSectionProps> = ({
 
   const partnerItems = useMemo<PartnerPair[]>(() => {
     if (resolvedProducts && resolvedProducts.length > 0) {
-      return resolvedProducts.map((p, idx) => ({
-        id: `partner-placed-${p.id}-${idx}`,
-        title: p.name,
-        price: p.price,
-        image: p.image,
-        label: p.badge || `PARTNER MATCH ${idx + 1}`,
-        isCoupleImage: idx === 0,
-        productRef: p
-      }));
+      const seen = new Set<string>();
+      return resolvedProducts
+        .filter((p) => {
+          if (!p?.id || seen.has(p.id)) return false;
+          seen.add(p.id);
+          return true;
+        })
+        .map((p, idx) => ({
+          id: `partner-placed-${p.id}`,
+          title: p.name,
+          price: p.price,
+          image: p.image,
+          label: p.badge || `PARTNER MATCH ${idx + 1}`,
+          isCoupleImage: idx === 0,
+          productRef: p
+        }));
     }
 
     if (productIds && productIds.length > 0) {
       const catalog = products && products.length > 0 ? products : ALL_PRODUCTS;
+      const seen = new Set<string>();
       const resolved = productIds
         .map(
           (id) =>
             catalog.find((p) => p.id === id || p.productId === id) ||
             ALL_PRODUCTS.find((p) => p.id === id || p.productId === id)
         )
-        .filter((p): p is Product => Boolean(p) && isProductVisibleForGender(p, activeGender));
+        .filter((p): p is Product => {
+          if (!p || seen.has(p.id) || !isProductVisibleForGender(p, activeGender)) return false;
+          seen.add(p.id);
+          return true;
+        });
 
       if (resolved.length > 0) {
         return resolved.map((p, idx) => ({
-          id: `partner-placed-${p.id}-${idx}`,
+          id: `partner-placed-${p.id}`,
           title: p.name,
           price: p.price,
           image: p.image,
@@ -75,10 +89,17 @@ export const MatchPartnerSection: React.FC<MatchPartnerSectionProps> = ({
 
   if (partnerItems.length === 0) return null;
 
+  const resolvedBg = sectionBgClass
+    ? `${sectionBgClass} ${isDark ? 'text-white' : 'text-stone-900'}`
+    : isDark
+      ? 'bg-neutral-900 border-neutral-800 text-white'
+      : 'bg-stone-50 border-stone-200 text-stone-900';
+
   return (
-    <section id="match-partner" className={`w-full py-16 px-4 sm:px-6 md:px-12 border-t transition-colors duration-300 ${
-      isDark ? 'bg-neutral-900 border-neutral-800 text-white' : 'bg-stone-50 border-stone-200 text-stone-900'
-    }`}>
+    <section
+      id="match-partner"
+      className={`w-full py-16 px-4 sm:px-6 md:px-12 border-t transition-colors duration-300 ${resolvedBg}`}
+    >
       <div className="max-w-7xl mx-auto space-y-8">
         
         {/* Left-Aligned Main Section Heading */}

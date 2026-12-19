@@ -134,10 +134,48 @@ service cloud.firestore {
       allow read, get, list: if true;
     }
 
-    // Settings Collection: Public read, Admin write
+    function isValidHomepageLayoutSection(item) {
+      return item is map &&
+             item.keys().hasOnly(['id', 'visible']) &&
+             item.keys().hasAll(['id', 'visible']) &&
+             item.id in ['match-partner', 'best-sellers', 'summer', 'winter'] &&
+             item.visible is bool;
+    }
+
+    function isValidHomepageLayout(data) {
+      return data.keys().hasOnly(['version', 'sections', 'updatedAt', 'updatedBy']) &&
+             data.keys().hasAll(['version', 'sections']) &&
+             data.version is int && data.version >= 1 &&
+             (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 150)) &&
+             data.sections is list && data.sections.size() == 4 &&
+             isValidHomepageLayoutSection(data.sections[0]) &&
+             isValidHomepageLayoutSection(data.sections[1]) &&
+             isValidHomepageLayoutSection(data.sections[2]) &&
+             isValidHomepageLayoutSection(data.sections[3]) &&
+             data.sections[0].id != data.sections[1].id &&
+             data.sections[0].id != data.sections[2].id &&
+             data.sections[0].id != data.sections[3].id &&
+             data.sections[1].id != data.sections[2].id &&
+             data.sections[1].id != data.sections[3].id &&
+             data.sections[2].id != data.sections[3].id;
+    }
+
+    // Homepage Layout Configuration: Public read, strictly Admin write with schema & version validation
+    match /settings/homepage_layout {
+      allow read, get: if true;
+      allow create: if isAdmin() && isValidHomepageLayout(incoming()) && incoming().version == 1;
+      allow update: if isAdmin() && isValidHomepageLayout(incoming()) && (
+        !('version' in existing()) ||
+        !(existing().version is int) ||
+        incoming().version == existing().version + 1
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Settings Collection: Public read, Admin write (homepage_layout governed strictly above)
     match /settings/{settingId} {
       allow read, get, list: if true;
-      allow create, update, delete: if (isAdmin() || isSignedIn()) && isValidId(settingId);
+      allow create, update, delete: if settingId != 'homepage_layout' && (isAdmin() || isSignedIn()) && isValidId(settingId);
     }
 
     function isValidSubscriber(data) {

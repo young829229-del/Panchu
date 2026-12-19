@@ -56,8 +56,16 @@ import {
   YouMightLikeDesignId,
   DesignCustomizationSettings,
   PerDesignSettingsMap,
-  AdditionalOptionsSettings
+  AdditionalOptionsSettings,
+  HomepageLayoutSectionItem,
+  HomepageLayoutSettings
 } from '../types';
+import {
+  DEFAULT_HOMEPAGE_LAYOUT,
+  cloneDefaultHomepageLayout,
+  sanitizeHomepageLayout,
+  validateHomepageLayoutSections
+} from '../utils/homepageLayout';
 import {
   optimizeImageForDurableStore,
   optimizeProductImageForFirestore,
@@ -4993,6 +5001,215 @@ export async function seedInitialProductImageRatioIfEmpty(): Promise<void> {
     }
   } catch (e) {
     console.warn('Seed product image ratio notice:', e);
+  }
+}
+
+// ============================================================================
+// HOMEPAGE LAYOUT SETTINGS (Order & Visibility ONLY — Separate from Products)
+// ============================================================================
+
+const CANONICAL_HOMEPAGE_LAYOUT_KEY = 'panchu_canonical_homepage_layout';
+
+export class HomepageLayoutConflictError extends Error {
+  public readonly serverVersion: number;
+  public readonly serverLayout: HomepageLayoutSettings;
+
+  constructor(message: string, serverVersion: number, serverLayout: HomepageLayoutSettings) {
+    super(message);
+    this.name = 'HomepageLayoutConflictError';
+    this.serverVersion = serverVersion;
+    this.serverLayout = serverLayout;
+  }
+}
+
+let inMemoryHomepageLayout: HomepageLayoutSettings | null = null;
+
+/**
+ * Reads the last confirmed Homepage Layout synchronously from memory or localStorage.
+ * Always sanitizes to prevent corrupt/stale caches from breaking section order or dropping sections.
+ */
+export function getCanonicalHomepageLayoutSync(): HomepageLayoutSettings {
+  if (inMemoryHomepageLayout) {
+    return inMemoryHomepageLayout;
+  }
+  if (typeof window === 'undefined') {
+    return cloneDefaultHomepageLayout();
+  }
+  try {
+    const raw = localStorage.getItem(CANONICAL_HOMEPAGE_LAYOUT_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const sanitized = sanitizeHomepageLayout(parsed);
+      inMemoryHomepageLayout = sanitized;
+      return sanitized;
+    }
+  } catch (err) {
+    console.debug('Error reading canonical homepage layout cache:', err);
+  }
+  return cloneDefaultHomepageLayout();
+}
+
+export function setCanonicalHomepageLayoutSync(layout: HomepageLayoutSettings): void {
+  const sanitized = sanitizeHomepageLayout(layout);
+  inMemoryHomepageLayout = sanitized;
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(CANONICAL_HOMEPAGE_LAYOUT_KEY, JSON.stringify(sanitized));
+  } catch (err) {
+    console.debug('Error writing canonical homepage layout cache:', err);
+  }
+}
+
+/**
+ * Realtime subscription to settings/homepage_layout.
+ * Preserves the last valid layout on network errors or missing/malformed documents.
+ * Ignores out-of-order stale local cache snapshots with an older version number.
+ */
+export function subscribeHomepageLayout(
+  callback: (layout: HomepageLayoutSettings) => void
+): () => void {
+  try {
+    const docRef = doc(db, 'settings', 'homepage_layout');
+    const unsubscribe = onSnapshot(
+      docRef,
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const incoming = sanitizeHomepageLayout(docSnap.data());
+          const current = inMemoryHomepageLayout;
+          // Guard against stale cached snapshots overwriting newer server state
+          if (
+            current &&
+            docSnap.metadata.fromCache &&
+            incoming.version < current.version
+          ) {
+            callback(current);
+            return;
+          }
+          setCanonicalHomepageLayoutSync(incoming);
+          callback(incoming);
+          return;
+        }
+        // Document not yet created: fall back safely to canonical default order
+        const fallback = inMemoryHomepageLayout || cloneDefaultHomepageLayout();
+        callback(fallback);
+      },
+      (error) => {
+        console.warn('Firestore homepage layout listener notice:', error?.message || error);
+        callback(getCanonicalHomepageLayoutSync());
+      }
+    );
+    return unsubscribe;
+  } catch (error) {
+    console.warn('Firestore homepage layout listener setup error:', error);
+    callback(getCanonicalHomepageLayoutSync());
+    return () => {};
+  }
+}
+
+/**
+ * Validates and saves the complete homepage section order & visibility inside a Firestore transaction.
+ * Enforces optimistic concurrency using `expectedVersion` so simultaneous admin edits cannot silently overwrite each other.
+ * NEVER touches product documents or settings/homepage_sections assignments.
+ * Updates local cache ONLY AFTER Firestore confirms commit.
+ */
+export async function saveHomepageLayoutToFirestore(
+  sections: HomepageLayoutSectionItem[],
+  expectedVersion: number | null,
+  updatedBy?: string
+): Promise<HomepageLayoutSettings> {
+  const path = 'settings/homepage_layout';
+  const validation = validateHomepageLayoutSections(sections);
+  if (!validation.valid) {
+    throw new Error(`Invalid homepage layout: ${validation.errors.join(' ')}`);
+  }
+
+  const cleanSections = validation.normalized.map((item) => ({
+    id: item.id,
+    visible: item.visible
+  }));
+
+  const editorEmail = (updatedBy || auth.currentUser?.email || '').trim().slice(0, 150);
+
+  try {
+    const docRef = doc(db, 'settings', 'homepage_layout');
+
+    const committedLayout = await runTransaction(db, async (transaction) => {
+      const snap = await transaction.get(docRef);
+
+      let nextVersion = 1;
+      if (snap.exists()) {
+        const existingData = snap.data();
+        const existingSafe = sanitizeHomepageLayout(existingData);
+        const rawExistingVersion = Number(existingData?.version);
+        const hasValidVersion = Number.isInteger(rawExistingVersion) && rawExistingVersion >= 1;
+        const currentVersion = hasValidVersion ? rawExistingVersion : 0;
+
+        if (
+          expectedVersion !== null &&
+          hasValidVersion &&
+          rawExistingVersion !== expectedVersion
+        ) {
+          throw new HomepageLayoutConflictError(
+            `Layout was modified by another admin (version ${rawExistingVersion} vs your draft version ${expectedVersion}). Reload the latest layout before saving.`,
+            rawExistingVersion,
+            existingSafe
+          );
+        }
+
+        nextVersion = currentVersion + 1;
+      }
+
+      const payload: Record<string, any> = {
+        version: nextVersion,
+        sections: cleanSections,
+        updatedAt: serverTimestamp()
+      };
+      if (editorEmail) {
+        payload.updatedBy = editorEmail;
+      }
+
+      transaction.set(docRef, payload);
+
+      return {
+        version: nextVersion,
+        sections: cleanSections,
+        ...(editorEmail ? { updatedBy: editorEmail } : {})
+      } as HomepageLayoutSettings;
+    });
+
+    // Only update cache after transaction commits successfully!
+    setCanonicalHomepageLayoutSync(committedLayout);
+    return committedLayout;
+  } catch (error) {
+    if (error instanceof HomepageLayoutConflictError) {
+      throw error;
+    }
+    // Preserve previous valid layout in cache/memory on any failure
+    handleFirestoreError(error, OperationType.WRITE, path);
+    throw error;
+  }
+}
+
+/**
+ * Seeds settings/homepage_layout with the default storefront order ONLY if missing
+ * and ONLY when an authenticated user triggers initialization (never overwrites existing order).
+ */
+export async function seedInitialHomepageLayoutIfEmpty(): Promise<void> {
+  if (!auth.currentUser) return;
+  try {
+    const docRef = doc(db, 'settings', 'homepage_layout');
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) {
+      await setDoc(docRef, {
+        version: DEFAULT_HOMEPAGE_LAYOUT.version,
+        sections: DEFAULT_HOMEPAGE_LAYOUT.sections.map((s) => ({ id: s.id, visible: s.visible })),
+        updatedAt: serverTimestamp(),
+        ...(auth.currentUser.email ? { updatedBy: auth.currentUser.email.slice(0, 150) } : {})
+      });
+      setCanonicalHomepageLayoutSync(cloneDefaultHomepageLayout());
+    }
+  } catch (error) {
+    console.debug('Homepage layout seed check note:', error);
   }
 }
 

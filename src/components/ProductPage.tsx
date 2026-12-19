@@ -4,7 +4,7 @@ import {
   MALE_PRODUCTS,
   FEMALE_PRODUCTS
 } from '../data/products';
-import { Product, HomepageSectionPlacement } from '../types';
+import { Product, HomepageSectionPlacement, HomepageLayoutSettings } from '../types';
 import { ProductCard } from './ProductCard';
 import { ProductImage } from './ProductImage';
 import { ProductGallerySwipe } from './ProductGallerySwipe';
@@ -14,8 +14,11 @@ import { FooterSection } from './FooterSection';
 import { Check, Plus, Minus, ShoppingBag } from 'lucide-react';
 import {
   getHomepageSectionsSync,
-  subscribeHomepageSections
+  subscribeHomepageSections,
+  getCanonicalHomepageLayoutSync,
+  subscribeHomepageLayout
 } from '../services/firebaseService';
+import { resolveOrderedHomepageSections } from '../utils/homepageLayout';
 import { triggerCartFlyAnimation } from '../utils/cartFlyAnimation';
 import {
   getProductsForStorefrontSection,
@@ -60,10 +63,23 @@ export const ProductPage: React.FC<ProductPageProps> = ({
     getHomepageSectionsSync()
   );
 
+  const [homepageLayout, setHomepageLayout] = useState<HomepageLayoutSettings>(() =>
+    getCanonicalHomepageLayoutSync()
+  );
+
   useEffect(() => {
     const unsub = subscribeHomepageSections((live) => {
       if (live && live.length > 0) {
         setSections(live);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    const unsub = subscribeHomepageLayout((liveLayout) => {
+      if (liveLayout && Array.isArray(liveLayout.sections) && liveLayout.sections.length > 0) {
+        setHomepageLayout(liveLayout);
       }
     });
     return () => unsub();
@@ -86,27 +102,15 @@ export const ProductPage: React.FC<ProductPageProps> = ({
     return list.length > 0 ? list : FEMALE_PRODUCTS;
   }, [currentAllProducts, hasLiveProducts]);
 
-  // Dedicated match partner placement
-  const matchPartnerSection = useMemo(() => {
-    return sections.find((s) => s.id === 'match-partner');
-  }, [sections]);
-
-  const matchPartnerProducts = useMemo(() => {
-    if (!matchPartnerSection) return [];
-    return getProductsForStorefrontSection(
-      matchPartnerSection,
-      currentAllProducts,
-      activeGender,
-      sections
+  // Combine layout order & visibility (settings/homepage_layout) with existing product assignments
+  // (settings/homepage_sections) strictly by stable section ID.
+  const orderedVisibleSections = useMemo(() => {
+    return resolveOrderedHomepageSections(homepageLayout, sections).filter(
+      (entry) => entry.visible
     );
-  }, [matchPartnerSection, currentAllProducts, activeGender, sections]);
+  }, [homepageLayout, sections]);
 
-  // Collection sections below the featured sections
-  const collectionSections = useMemo(() => {
-    return sections.filter((s) => s.id !== 'match-partner');
-  }, [sections]);
-
-  // Filter products for each section based strictly on storefront gender & selected category
+  // Filter products for each section based strictly on storefront gender & existing assignment logic
   const getProductsForSection = (sec: HomepageSectionPlacement) => {
     return getProductsForStorefrontSection(sec, currentAllProducts, activeGender, sections);
   };
@@ -456,25 +460,32 @@ export const ProductPage: React.FC<ProductPageProps> = ({
         </div>
       </section>
 
-      {/* 1. MATCH WITH YOUR PARTNER SECTION */}
-      <MatchPartnerSection
-        onSelectProduct={onSelectProduct}
-        theme={theme}
-        gender={gender}
-        productIds={matchPartnerSection?.productIds}
-        resolvedProducts={matchPartnerProducts}
-        products={currentAllProducts}
-      />
-
-      {/* 2. DYNAMIC HOMEPAGE SECTIONS (Admin Placement Controlled) */}
-      {collectionSections.map((sec, secIdx) => {
+      {/* DYNAMIC HOMEPAGE SECTIONS (Ordered & Toggled by Admin Homepage Layout Manager) */}
+      {orderedVisibleSections.map((entry, visibleIdx) => {
+        const sec = entry.placement;
         const secProducts = getProductsForSection(sec);
         if (secProducts.length === 0) return null;
 
-        const isEven = secIdx % 2 === 0;
+        const isEven = visibleIdx % 2 === 0;
         const sectionBg = isEven
           ? isDark ? 'bg-neutral-900 border-neutral-800' : 'bg-stone-50 border-stone-200'
           : isDark ? 'bg-neutral-950 border-neutral-800' : 'bg-white border-stone-200';
+
+        // Match With Your Partner moves as one complete unit (heading + assigned products + styling)
+        if (entry.id === 'match-partner') {
+          return (
+            <MatchPartnerSection
+              key="homepage-section-match-partner"
+              onSelectProduct={onSelectProduct}
+              theme={theme}
+              gender={gender}
+              productIds={sec.productIds}
+              resolvedProducts={secProducts}
+              products={currentAllProducts}
+              sectionBgClass={sectionBg}
+            />
+          );
+        }
 
         const displayName = sec.title.toUpperCase();
         const headerTitle = displayName.includes('COLLECTION') || displayName.includes('SELLERS')
@@ -483,8 +494,8 @@ export const ProductPage: React.FC<ProductPageProps> = ({
 
         return (
           <section
-            key={`homepage-sec-${sec.id}`}
-            id={`section-${sec.id}`}
+            key={`homepage-section-${entry.id}`}
+            id={`section-${entry.id}`}
             className={`w-full py-16 px-4 sm:px-6 md:px-12 border-t transition-colors duration-300 ${sectionBg}`}
           >
             <div className="max-w-7xl mx-auto space-y-8">
@@ -500,7 +511,7 @@ export const ProductPage: React.FC<ProductPageProps> = ({
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4 sm:gap-6 md:gap-8">
                 {secProducts.map((product) => (
                   <ProductCard
-                    key={`sec-${sec.id}-prod-${product.id}`}
+                    key={`sec-${entry.id}-prod-${product.id}`}
                     product={product}
                     onSelectProduct={onSelectProduct}
                     onAddToCart={onAddToCart}

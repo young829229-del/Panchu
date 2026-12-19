@@ -55,6 +55,7 @@ import { ProductEditorView } from './admin/ProductEditorView';
 import { BannersView } from './admin/BannersView';
 import { PaymentsView } from './admin/PaymentsView';
 import { HomepagePlacementView } from './admin/HomepagePlacementView';
+import { HomepageLayoutView } from './admin/HomepageLayoutView';
 import { CustomerDataView } from './admin/CustomerDataView';
 import { SocialsAndContactView } from './admin/SocialsAndContactView';
 import { AdditionalOptionsView } from './admin/AdditionalOptionsView';
@@ -1114,6 +1115,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             {/* VIEW 4B: RATIO PRODUCT PAGE */}
             {activeTab === 'ratio_product_page' && (
               <RatioProductPageView />
+            )}
+
+            {/* VIEW 4B-2: HOMEPAGE LAYOUT REORDERING */}
+            {activeTab === 'homepage_layout' && (
+              <HomepageLayoutView
+                products={products}
+                adminEmail={currentUser?.email || ADMIN_EMAIL_PRIMARY}
+                onOpenProductPlacement={() => setActiveTab('placement')}
+              />
             )}
 
             {/* VIEW 4C: HOMEPAGE PRODUCT PLACEMENT */}
